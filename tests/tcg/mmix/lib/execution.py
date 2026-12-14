@@ -952,10 +952,50 @@ def run_firmware_reset_and_snapshot_test(qemu, workdir, firmware):
                 path.unlink()
 
 
+def _read_boot_mbr_after_handoff(qtest):
+    mmio = 0x1000040000000
+    desc, avail, used, request, data, status = range(0x400000, 0x406000, 4096)
+
+    def reg(offset, value):
+        _qtest_write(qtest, mmio + offset, struct.pack("<I", value))
+
+    reg(0x70, 1)
+    reg(0x70, 3)
+    reg(0x24, 1)
+    reg(0x20, 1)  # VIRTIO_F_VERSION_1
+    reg(0x24, 0)
+    reg(0x20, 1 << 5)  # VIRTIO_BLK_F_RO
+    reg(0x70, 11)
+    assert _qtest_read(qtest, mmio + 0x70, 4) == struct.pack("<I", 11)
+    reg(0x30, 0)
+    reg(0x38, 4)
+    for offset, address in ((0x80, desc), (0x90, avail), (0xa0, used)):
+        reg(offset, address)
+        reg(offset + 4, 0)
+    _qtest_write(qtest, desc, b"".join(struct.pack("<QIHH", *d) for d in (
+        (request, 16, 1, 1), (data, 512, 3, 2), (status, 1, 2, 0))))
+    _qtest_write(qtest, request, bytes(16))  # VIRTIO_BLK_T_IN, sector zero
+    _qtest_write(qtest, avail, struct.pack("<HHH", 1, 1, 0))
+    _qtest_write(qtest, used, bytes(36))
+    _qtest_write(qtest, status, b"\xff")
+    reg(0x44, 1)
+    reg(0x70, 15)
+    reg(0x50, 0)
+    deadline = time.monotonic() + 5
+    while _qtest_read(qtest, used + 2, 2) != b"\x01\x00":
+        assert time.monotonic() < deadline, "fresh boot queue did not complete"
+        time.sleep(0.01)
+    assert _qtest_read(qtest, status, 1) == b"\0"
+    assert _qtest_read(qtest, used + 4, 8) == struct.pack("<II", 0, 513)
+    assert _qtest_read(qtest, data + 510, 2) == b"\x55\xaa"
+
+
 def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
                               cpu_count, memory, initrd=False,
                               command_line=None, loaded_kernel=None,
-                              production=False, snapshot=False, disk=None):
+                              production=False, snapshot=False, disk=None,
+                              disk_format="raw", marker=b"MMIX firmware handoff\n",
+                              reboot=False):
     fdt_address = 0x00100000
     kernel_address = 0x00200000
     record_address = 0x00300000
@@ -988,7 +1028,7 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
     if disk is None:
         args.extend(("-kernel", str(kernel)))
     else:
-        args.extend(("-drive", f"if=none,id=d,file={disk},format=raw,readonly=on",
+        args.extend(("-drive", f"if=none,id=d,file={disk},format={disk_format},readonly=on",
                      "-device", "virtio-blk-device,drive=d,bootindex=1"))
     if firmware is not None:
         args.extend(("-bios", str(firmware)))
@@ -1140,9 +1180,24 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
             stacks.append(stack)
         assert len(set(stacks)) == cpu_count
         output = serial.read_bytes()
-        assert output.endswith(b"MMIX firmware handoff\n")
+        assert output.endswith(marker)
         if production:
             assert (b"boot disk " if disk else b"fw_cfg payload") in output
+
+        if reboot:
+            _read_boot_mbr_after_handoff(qtest)
+            _qtest_writeq(qtest, success_address, 0)
+            _qtest_writeq(qtest, record_address + 32, 0)
+            _qmp_command(process, "system_reset")
+            _qmp_command(process, "cont")
+            deadline = time.monotonic() + 10
+            while (_qtest_readq(qtest, success_address) != success_value or
+                   _qtest_readq(qtest, record_address + 32) != 1):
+                assert time.monotonic() < deadline, "disk reboot did not complete"
+                time.sleep(0.01)
+            _qmp_command(process, "stop")
+            assert serial.read_bytes().count(marker) == 2
+            assert _qtest_read(qtest, 0x1000040000070, 4) == bytes(4)
 
         if snapshot:
             result = _qmp_command(

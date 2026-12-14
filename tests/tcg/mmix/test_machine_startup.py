@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import hashlib
 import pathlib
 import shutil
 import struct
@@ -19,7 +20,7 @@ from lib.execution import (
     run_no_image_mttcg_test,
     run_paused_machine,
 )
-from lib.mmix_asm import halt
+from lib.mmix_asm import R239, SETL, halt, wyde
 
 
 MMO_PREAMBLE = bytes((0x98, 0x09, 0x01, 0x01))
@@ -352,8 +353,8 @@ def test_firmware_disk_does_not_fall_back(qemu, workdir):
     assert b"boot disk" not in result.stdout
 
 
-@pytest.mark.boot_integration
-def test_firmware_disk_handoff(qemu, workdir):
+@pytest.fixture
+def firmware_disk(workdir):
     tools = ("sfdisk", "mkfs.fat", "mmd", "mcopy")
     if not all(shutil.which(tool) for tool in tools):
         pytest.skip("building the boot disk requires util-linux, dosfstools and mtools")
@@ -373,9 +374,49 @@ def test_firmware_disk_handoff(qemu, workdir):
     subprocess.run(["mmd", "-i", image, "::MMIX", "::MMIX/GRUB"], check=True)
     subprocess.run(["mcopy", "-i", image, core, "::MMIX/GRUB/CORE.ELF"],
                    check=True)
+    return disk, loaded
+
+
+@pytest.mark.boot_integration
+def test_firmware_disk_handoff(qemu, workdir, firmware_disk):
+    disk, loaded = firmware_disk
     run_firmware_handoff_test(qemu, workdir, MMIX_VIRT_FIRMWARE, None,
                               cpu_count=2, memory="128M", disk=disk,
-                              loaded_kernel=loaded, production=True)
+                              loaded_kernel=loaded, production=True, reboot=True)
+
+
+@pytest.mark.boot_integration
+def test_firmware_disk_overlay(qemu, workdir, firmware_disk):
+    disk, loaded = firmware_disk
+    base_hash = hashlib.sha256(disk.read_bytes()).digest()
+    modified = workdir / "updated.raw"
+    overlay = workdir / "updated.qcow2"
+    core = workdir / "updated.elf"
+    qemu_img = qemu.with_name("qemu-img")
+    subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-b",
+                    disk.resolve(), "-F", "raw", overlay], check=True)
+    run_firmware_handoff_test(qemu, workdir, MMIX_VIRT_FIRMWARE, None,
+                              cpu_count=2, memory="128M", disk=overlay,
+                              disk_format="qcow2", loaded_kernel=loaded,
+                              production=True)
+    # Change the SETL immediate that prints the first byte of the marker.
+    opcode = wyde(SETL, R239, ord("M"))
+    assert loaded.count(opcode) == 2  # the first two letters of MMIX
+    updated = loaded.replace(opcode, wyde(SETL, R239, ord("X")), 1)
+    entry = 0x8000000000200000
+    core.write_bytes(elf64_image(0x200000, updated, entry=entry,
+                                 virtual_address=entry))
+    shutil.copyfile(disk, modified)
+    subprocess.run(["mcopy", "-o", "-i", f"{modified}@@1048576",
+                    core, "::MMIX/GRUB/CORE.ELF"], check=True)
+    subprocess.run([qemu_img, "convert", "-f", "raw",
+                    "-O", "qcow2", "-B", disk.resolve(), "-F", "raw",
+                    modified, overlay], check=True)
+    run_firmware_handoff_test(qemu, workdir, MMIX_VIRT_FIRMWARE, None,
+                              cpu_count=2, memory="128M", disk=overlay,
+                              disk_format="qcow2", loaded_kernel=updated,
+                              marker=b"XMIX firmware handoff\n", production=True)
+    assert hashlib.sha256(disk.read_bytes()).digest() == base_hash
 
 
 @pytest.mark.boot_integration

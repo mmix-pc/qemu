@@ -35,6 +35,10 @@ Optional MMIXWare binaries:
 Tests that need `mmixal` are skipped when it is not found in `PATH`.
 MMIXWare output-comparison tests are skipped when `mmix` is not found.
 
+Native disk handoff tests use `sfdisk`, `mkfs.fat`, `mmd` and `mcopy`
+to build a GPT disk with a FAT32 ESP; they skip when those tools are absent.
+The overlay test also uses `qemu-img` from the QEMU build directory.
+
 ## Running
 
 From the QEMU source tree, the normal TCG entry point is:
