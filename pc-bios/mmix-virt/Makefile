@@ -27,7 +27,7 @@ COMMON_FLAGS = --target=mmix-unknown-elf -ffreestanding -fno-builtin \
 	-fno-stack-protector -fno-pic
 CFLAGS = $(COMMON_FLAGS) -O2 -Wall -Wextra -Werror
 ASFLAGS = $(COMMON_FLAGS)
-HOST_CFLAGS = -std=c11 -O2 -Wall -Wextra -Werror -DMMIX_FIRMWARE_TEST
+HOST_CFLAGS = -std=c11 -O2 -Wall -Wextra -Werror -DMMIX_FIRMWARE_TEST -I.
 
 .PHONY: all check check-block-guest clean update
 
@@ -43,9 +43,11 @@ $(BUILD_DIR)/%.o: %.c firmware.h | $(BUILD_DIR)
 	$(CLANG) $(CFLAGS) -c -o $@ $<
 
 $(ELF): $(OBJECTS) mmix-virt.ld
-	$(LD_LLD) -nostdlib -static -T mmix-virt.ld -o $@ $(OBJECTS)
+	$(LD_LLD) -nostdlib -static -T mmix-virt.ld -Map=$(BUILD_DIR)/mmix-virt.map -o $@ $(OBJECTS)
 
-$(BUILD_DIR)/virtio-disk.o $(BUILD_DIR)/test-virtio-guest.o: virtio-disk.h disk.h
+$(BUILD_DIR)/virtio-disk.o: virtio-disk.h disk.h
+$(BUILD_DIR)/test-virtio-guest.o: tests/test-virtio-guest.c firmware.h virtio-disk.h disk.h | $(BUILD_DIR)
+	$(CLANG) $(CFLAGS) -I. -c -o $@ $<
 $(BUILD_DIR)/gpt.o: gpt.h disk.h
 $(BUILD_DIR)/main.o: gpt.h fat32.h virtio-disk.h disk.h
 $(BUILD_DIR)/fat32.o: fat32.h disk.h
@@ -57,27 +59,27 @@ $(BUILD_DIR)/test-virtio-guest.bin: $(BUILD_DIR)/test-virtio-guest.elf
 	$(LLVM_OBJCOPY) -O binary $< $@
 
 check-block-guest: $(BUILD_DIR)/test-virtio-guest.bin
-	python3 test-block-probe.py $(QEMU) $<
+	python3 tests/test-block-probe.py $(QEMU) $<
 
 $(TARGET): $(ELF)
 	$(LLVM_OBJCOPY) -O binary $< $@
 
-$(DISCOVERY_TEST): test-discovery.c fw-cfg.c fdt.c boot-disk.c firmware.h | $(BUILD_DIR)
+$(DISCOVERY_TEST): tests/test-discovery.c fw-cfg.c fdt.c boot-disk.c firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
-$(ELF_TEST): test-elf.c elf.c fat32.c firmware.h fat32.h disk.h | $(BUILD_DIR)
+$(ELF_TEST): tests/test-elf.c elf.c fat32.c firmware.h fat32.h disk.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
-$(DISK_TEST): test-disk.c disk.h firmware.h | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -o $@ test-disk.c
+$(DISK_TEST): tests/test-disk.c disk.h firmware.h | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $<
 
-$(BLOCK_TEST): test-virtio-disk.c virtio-disk.c virtio-disk.h disk.h firmware.h | $(BUILD_DIR)
+$(BLOCK_TEST): tests/test-virtio-disk.c virtio-disk.c virtio-disk.h disk.h firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
-$(GPT_TEST): test-gpt.c gpt.c gpt.h disk.h firmware.h | $(BUILD_DIR)
+$(GPT_TEST): tests/test-gpt.c gpt.c gpt.h disk.h firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
-$(FAT_TEST): test-fat32.c fat32.c fat32.h disk.h firmware.h | $(BUILD_DIR)
+$(FAT_TEST): tests/test-fat32.c fat32.c fat32.h disk.h firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
 check: $(TARGET) $(DISCOVERY_TEST) $(ELF_TEST) $(DISK_TEST) $(BLOCK_TEST) $(GPT_TEST) $(FAT_TEST)
@@ -86,7 +88,7 @@ check: $(TARGET) $(DISCOVERY_TEST) $(ELF_TEST) $(DISK_TEST) $(BLOCK_TEST) $(GPT_
 	$(ELF_TEST)
 	$(DISK_TEST)
 	$(BLOCK_TEST)
-	python3 test-gpt.py $(GPT_TEST)
+	python3 tests/test-gpt.py $(GPT_TEST)
 	$(FAT_TEST)
 
 update: $(TARGET)

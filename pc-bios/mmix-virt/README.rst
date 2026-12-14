@@ -29,6 +29,12 @@ an MMIX-capable LLVM installation can reproduce it with::
        LD_LLD=/path/to/ld.lld \
        LLVM_OBJCOPY=/path/to/llvm-objcopy
 
+In a fresh build directory, ``make all`` builds only the production objects.
+Inspect ``mmix-virt.map`` there for the object files contributing to the
+linked ELF. The raw image is produced from that ELF; ``make check`` compares
+it byte for byte with the checked-in image. Host tests and the separate
+``check-block-guest`` probe use sources under ``tests/``.
+
 ``make update`` deliberately replaces the checked-in image after a reviewed
 source or toolchain change.  The image filename and embedded version and
 compatible-machine string are part of its release provenance; they are not a
