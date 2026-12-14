@@ -62,6 +62,7 @@ typedef struct FirmwareBootInputs {
     FirmwareTransport transports[MMIX_MAX_VIRTIO_TRANSPORTS];
     uint32_t transport_count;
     FirmwareFile kernel;
+    const char *bootpath; /* Selected FDT transport path, for disk boot only. */
     FirmwareFile initrd;
     FirmwareFile command_line;
     FirmwareRange ram;
@@ -112,7 +113,7 @@ bool firmware_prepare_boot(FirmwareBootInputs *inputs,
 bool firmware_commit_boot_data(const FirmwareBootInputs *inputs,
                                const FirmwareBootPlan *plan, const char **error);
 void firmware_release_cpus(const FirmwareBootInputs *inputs,
-                           const FirmwareBootPlan *plan);
+                           const FirmwareBootPlan *plan) __attribute__((noreturn));
 void firmware_enter_kernel(uint64_t cpu_id, uint64_t fdt,
                            uint64_t entry) __attribute__((noreturn));
 void firmware_fw_cfg_select(uint16_t selector);

@@ -210,7 +210,7 @@ def test_in_tree_firmware_discovers_platform_without_kernel(qemu):
     result = _run_in_tree_firmware(qemu)
 
     assert result.returncode == 0
-    assert result.stdout == b"MMIX firmware: no kernel payload\n"
+    assert b"no eligible boot disk" in result.stdout
 
 
 def test_latest_machine_selects_in_tree_default_firmware(qemu):
@@ -223,7 +223,7 @@ def test_latest_machine_selects_in_tree_default_firmware(qemu):
     )
 
     assert result.returncode == 0
-    assert result.stdout == b"MMIX firmware: no kernel payload\n"
+    assert b"no eligible boot disk" in result.stdout
 
 
 def test_installed_machine_selects_installed_default_firmware(qemu, workdir):
@@ -239,7 +239,7 @@ def test_installed_machine_selects_installed_default_firmware(qemu, workdir):
     )
 
     assert result.returncode == 0
-    assert result.stdout == b"MMIX firmware: no kernel payload\n"
+    assert b"no eligible boot disk" in result.stdout
 
 
 @pytest.mark.boot_integration
@@ -314,7 +314,7 @@ def test_in_tree_firmware_rejects_invalid_optional_input(
     )
 
     assert result.returncode == 0
-    assert result.stdout == diagnostic
+    assert result.stdout.endswith(diagnostic)
 
 
 def test_in_tree_firmware_rejects_kernel_overlapping_shared_state(
@@ -332,9 +332,50 @@ def test_in_tree_firmware_rejects_kernel_overlapping_shared_state(
     result = _run_in_tree_firmware(qemu, "-kernel", kernel)
 
     assert result.returncode == 0
-    assert result.stdout == (
+    assert result.stdout.endswith(
         b"MMIX firmware: firmware shared state has no valid RAM range\n"
     )
+
+
+def test_firmware_disk_does_not_fall_back(qemu, workdir):
+    disk = workdir / "firmware-invalid-gpt.raw"
+    disk.write_bytes(bytes(512 * 128))
+    drive = ("-drive", f"if=none,id=d,file={disk},format=raw,readonly=on",
+             "-device", "virtio-blk-device,drive=d")
+    result = _run_in_tree_firmware(qemu, *drive)
+    assert b"boot disk /soc/" in result.stdout
+    assert b"invalid protective MBR" in result.stdout
+    result = _run_in_tree_firmware(
+        qemu, *drive, "-fw_cfg", f"name=opt/mmix/kernel,file={disk}",
+    )
+    assert b"invalid MMIX ELF magic" in result.stdout
+    assert b"boot disk" not in result.stdout
+
+
+@pytest.mark.boot_integration
+def test_firmware_disk_handoff(qemu, workdir):
+    tools = ("sfdisk", "mkfs.fat", "mmd", "mcopy")
+    if not all(shutil.which(tool) for tool in tools):
+        pytest.skip("building the boot disk requires util-linux, dosfstools and mtools")
+    disk = workdir / "firmware-boot.raw"
+    core = workdir / "disk-core.elf"
+    loaded = (FIRMWARE_DATA / "mmix-virt-kernel.bin").read_bytes()
+    entry = 0x8000000000200000
+    core.write_bytes(elf64_image(0x200000, loaded, entry=entry,
+                                 virtual_address=entry))
+    with disk.open("wb") as stream:
+        stream.truncate(66 * 1024 * 1024)
+    subprocess.run(["sfdisk", disk], input=b"label: gpt\nstart=2048,size=131072,type=U\n",
+                   capture_output=True, check=True)
+    subprocess.run(["mkfs.fat", "-F", "32", "--offset=2048", disk, "65536"],
+                   capture_output=True, check=True)
+    image = f"{disk}@@1048576"
+    subprocess.run(["mmd", "-i", image, "::MMIX", "::MMIX/GRUB"], check=True)
+    subprocess.run(["mcopy", "-i", image, core, "::MMIX/GRUB/CORE.ELF"],
+                   check=True)
+    run_firmware_handoff_test(qemu, workdir, MMIX_VIRT_FIRMWARE, None,
+                              cpu_count=2, memory="128M", disk=disk,
+                              loaded_kernel=loaded, production=True)
 
 
 @pytest.mark.boot_integration

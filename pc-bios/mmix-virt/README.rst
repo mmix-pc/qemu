@@ -7,6 +7,14 @@ reset entry, validated ``fw_cfg`` and FDT discovery, MMIX Linux ELF loading,
 FDT, initrd, and command-line placement, SMP kernel handoff, early UART
 diagnostics, and a deterministic panic stop.
 
+An explicit fw_cfg payload takes precedence. Without one, the firmware
+selects a modern VirtIO MMIO block device by bootindex (or the sole disk),
+validates GPT and reads ``/MMIX/GRUB/CORE.ELF`` from the unique FAT32 ESP.
+The disk may be read-only. After loading the ELF, the firmware resets the
+device and hands all CPUs the finalized FDT, with the selected transport's
+absolute node path in ``/chosen/bootpath``. Failure stops the boot; it does
+not cause another disk or payload to be tried.
+
 The source is distributed under GPL-2.0-or-later.  The complete license text
 is in the QEMU repository's top-level ``COPYING`` file.
 

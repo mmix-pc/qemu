@@ -19,6 +19,7 @@
 #define SHARED_PHASE_GO UINT64_C(2)
 
 typedef struct FDTLayout {
+    uint32_t bootpath_size;
     uint32_t source_reservations;
     uint32_t source_struct;
     uint32_t source_struct_size;
@@ -97,6 +98,15 @@ static bool find_fdt_layout(const FirmwareBootInputs *inputs,
     uint32_t inserted_size = inputs->initrd.present ? 40 : 0;
     uint32_t appended_strings = inputs->initrd.present ? 36 : 0;
     uint32_t added_reservations = inputs->initrd.present ? 3 : 2;
+
+    if (inputs->bootpath) {
+        while (inputs->bootpath[layout->bootpath_size]) {
+            layout->bootpath_size++;
+        }
+        layout->bootpath_size++;
+        inserted_size += padded_property_size(layout->bootpath_size);
+        appended_strings += sizeof("bootpath");
+    }
 
     layout->source_struct = inputs->fdt_struct;
     layout->source_struct_size = inputs->fdt_struct_size;
@@ -360,6 +370,16 @@ static void commit_fdt(const FirmwareBootInputs *inputs,
     if (inputs->initrd.present) {
         write_initrd_properties(plan, &layout, &destination);
     }
+    if (layout.bootpath_size) {
+        write_property_header(&destination, layout.bootpath_size,
+                              layout.final_strings_size - sizeof("bootpath"));
+        for (i = 0; i < layout.bootpath_size; i++) {
+            write8(&destination, inputs->bootpath[i]);
+        }
+        for (; i % 4; i++) {
+            write8(&destination, 0);
+        }
+    }
     copy_file_range(&inputs->fdt, layout.chosen_end,
                     layout.source_struct + layout.source_struct_size -
                     layout.chosen_end, &destination);
@@ -368,6 +388,11 @@ static void commit_fdt(const FirmwareBootInputs *inputs,
     if (inputs->initrd.present) {
         for (i = 0; i < sizeof(initrd_names) - 1; i++) {
             write8(&destination, initrd_names[i]);
+        }
+    }
+    if (layout.bootpath_size) {
+        for (i = 0; i < sizeof("bootpath"); i++) {
+            write8(&destination, "bootpath"[i]);
         }
     }
 }

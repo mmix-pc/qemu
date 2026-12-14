@@ -955,7 +955,7 @@ def run_firmware_reset_and_snapshot_test(qemu, workdir, firmware):
 def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
                               cpu_count, memory, initrd=False,
                               command_line=None, loaded_kernel=None,
-                              production=False, snapshot=False):
+                              production=False, snapshot=False, disk=None):
     fdt_address = 0x00100000
     kernel_address = 0x00200000
     record_address = 0x00300000
@@ -977,7 +977,6 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
         "-smp", str(cpu_count),
         "-m", memory,
         "-accel", "tcg,thread=multi",
-        "-kernel", str(kernel),
         "-display", "none",
         "-monitor", "none",
         "-serial", f"file:{serial}",
@@ -986,6 +985,11 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
         "-qtest", f"unix:{qtest_path}",
         "-qtest-log", "/dev/null",
     ]
+    if disk is None:
+        args.extend(("-kernel", str(kernel)))
+    else:
+        args.extend(("-drive", f"if=none,id=d,file={disk},format=raw,readonly=on",
+                     "-device", "virtio-blk-device,drive=d,bootindex=1"))
     if firmware is not None:
         args.extend(("-bios", str(firmware)))
     if initrd:
@@ -1081,6 +1085,12 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
             )[0]
             fdt = _qtest_read(qtest, fdt_address, fdt_size)
             expected_bootargs = (command_line or "").encode() + b"\0"
+            if disk is not None:
+                assert "opt/mmix/kernel" not in files
+                assert _fdt_property(fdt, "/chosen", "bootpath") == (
+                    b"/soc/virtio_mmio@1000040000000\0"
+                )
+                assert _qtest_read(qtest, 0x1000040000070, 4) == bytes(4)
             assert _fdt_property(fdt, "/chosen", "bootargs") == \
                 expected_bootargs
             assert _qtest_read(qtest, kernel_address,
@@ -1129,7 +1139,10 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
             assert stack != 0
             stacks.append(stack)
         assert len(set(stacks)) == cpu_count
-        assert serial.read_bytes() == b"MMIX firmware handoff\n"
+        output = serial.read_bytes()
+        assert output.endswith(b"MMIX firmware handoff\n")
+        if production:
+            assert (b"boot disk " if disk else b"fw_cfg payload") in output
 
         if snapshot:
             result = _qmp_command(

@@ -47,6 +47,7 @@ $(ELF): $(OBJECTS) mmix-virt.ld
 
 $(BUILD_DIR)/virtio-disk.o $(BUILD_DIR)/test-virtio-guest.o: virtio-disk.h disk.h
 $(BUILD_DIR)/gpt.o: gpt.h disk.h
+$(BUILD_DIR)/main.o: gpt.h fat32.h virtio-disk.h disk.h
 $(BUILD_DIR)/fat32.o: fat32.h disk.h
 
 $(BUILD_DIR)/test-virtio-guest.elf: $(filter-out $(BUILD_DIR)/main.o,$(OBJECTS)) $(BUILD_DIR)/test-virtio-guest.o mmix-virt.ld
