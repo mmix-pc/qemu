@@ -14,13 +14,14 @@ ELF = $(BUILD_DIR)/mmix-virt.elf
 OBJECTS = $(BUILD_DIR)/start.o $(BUILD_DIR)/main.o \
 	$(BUILD_DIR)/fw-cfg.o $(BUILD_DIR)/fdt.o $(BUILD_DIR)/elf.o \
 	$(BUILD_DIR)/boot.o $(BUILD_DIR)/boot-disk.o $(BUILD_DIR)/virtio-disk.o \
-	$(BUILD_DIR)/gpt.o $(BUILD_DIR)/runtime.o
+	$(BUILD_DIR)/gpt.o $(BUILD_DIR)/fat32.o $(BUILD_DIR)/runtime.o
 CHECKED_IN_IMAGE = ../mmix-virt.bin
 DISCOVERY_TEST = $(BUILD_DIR)/test-discovery
 ELF_TEST = $(BUILD_DIR)/test-elf
 DISK_TEST = $(BUILD_DIR)/test-disk
 BLOCK_TEST = $(BUILD_DIR)/test-virtio-disk
 GPT_TEST = $(BUILD_DIR)/test-gpt
+FAT_TEST = $(BUILD_DIR)/test-fat32
 
 COMMON_FLAGS = --target=mmix-unknown-elf -ffreestanding -fno-builtin \
 	-fno-stack-protector -fno-pic
@@ -46,6 +47,7 @@ $(ELF): $(OBJECTS) mmix-virt.ld
 
 $(BUILD_DIR)/virtio-disk.o $(BUILD_DIR)/test-virtio-guest.o: virtio-disk.h disk.h
 $(BUILD_DIR)/gpt.o: gpt.h disk.h
+$(BUILD_DIR)/fat32.o: fat32.h disk.h
 
 $(BUILD_DIR)/test-virtio-guest.elf: $(filter-out $(BUILD_DIR)/main.o,$(OBJECTS)) $(BUILD_DIR)/test-virtio-guest.o mmix-virt.ld
 	$(LD_LLD) -nostdlib -static -T mmix-virt.ld -o $@ $(filter %.o,$^)
@@ -74,13 +76,17 @@ $(BLOCK_TEST): test-virtio-disk.c virtio-disk.c virtio-disk.h disk.h firmware.h 
 $(GPT_TEST): test-gpt.c gpt.c gpt.h disk.h firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
-check: $(TARGET) $(DISCOVERY_TEST) $(ELF_TEST) $(DISK_TEST) $(BLOCK_TEST) $(GPT_TEST)
+$(FAT_TEST): test-fat32.c fat32.c fat32.h disk.h firmware.h | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
+
+check: $(TARGET) $(DISCOVERY_TEST) $(ELF_TEST) $(DISK_TEST) $(BLOCK_TEST) $(GPT_TEST) $(FAT_TEST)
 	cmp $(TARGET) $(CHECKED_IN_IMAGE)
 	$(DISCOVERY_TEST)
 	$(ELF_TEST)
 	$(DISK_TEST)
 	$(BLOCK_TEST)
 	python3 test-gpt.py $(GPT_TEST)
+	$(FAT_TEST)
 
 update: $(TARGET)
 	install -m 0644 $(TARGET) $(CHECKED_IN_IMAGE)
