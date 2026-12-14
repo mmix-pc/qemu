@@ -390,12 +390,14 @@ static void write_shared64(uint64_t offset, uint64_t value)
     write_be64(&address, value);
 }
 
-void firmware_commit_boot_data(const FirmwareBootInputs *inputs,
-                               const FirmwareBootPlan *plan)
+bool firmware_commit_boot_data(const FirmwareBootInputs *inputs,
+                               const FirmwareBootPlan *plan, const char **error)
 {
     uint64_t i;
 
-    firmware_commit_elf(inputs);
+    if (!firmware_commit_elf(inputs, error)) {
+        return false;
+    }
     commit_initrd(inputs, plan);
     commit_fdt(inputs, plan);
     for (i = 0; i < plan->shared.size; i++) {
@@ -404,6 +406,7 @@ void firmware_commit_boot_data(const FirmwareBootInputs *inputs,
     write_shared64(SHARED_ENTRY_OFFSET, plan->entry);
     write_shared64(SHARED_FDT_OFFSET, plan->fdt.base);
     write_shared64(SHARED_CPU_COUNT_OFFSET, inputs->cpu_count);
+    return true;
 }
 
 void firmware_release_cpus(const FirmwareBootInputs *inputs,

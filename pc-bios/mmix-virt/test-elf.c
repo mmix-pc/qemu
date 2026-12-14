@@ -8,12 +8,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "firmware.h"
+#include "fat32.h"
 
 #define ELF_HEADER_SIZE 64
 #define ELF_PROGRAM_HEADER_SIZE 56
 #define ELF_DATA_OFFSET 0x100
-#define KERNEL_CAPACITY 1024
+#define KERNEL_CAPACITY 8192
 #define RAM_CAPACITY (64 * 1024)
 #define KERNEL_SELECTOR 0x20
 
@@ -28,6 +28,33 @@ static uint32_t kernel_size;
 static uint32_t selected_position;
 static uint16_t selected;
 static uint64_t write_count;
+static bool disk_input;
+static uint32_t fail_at;
+static FirmwareFatFile fat_file;
+
+/* File clusters are contiguous here; FAT traversal itself has separate tests. */
+static bool read_disk(void *opaque, uint64_t sector, uint8_t *out)
+{
+    if (sector == 1) {
+        for (unsigned int i = 0; i < 128; i++) {
+            uint32_t next = i + 1;
+
+            out[4 * i] = next;
+            out[4 * i + 1] = out[4 * i + 2] = out[4 * i + 3] = 0;
+        }
+        return true;
+    }
+    assert(sector >= 2 && sector - 2 < sizeof(kernel) / 512);
+    if (sector == fail_at) {
+        return false;
+    }
+    memcpy(out, (uint8_t *)opaque + (sector - 2) * 512, 512);
+    return true;
+}
+
+static const FirmwareDisk disk = {
+    read_disk, kernel, 0, 2 + sizeof(kernel) / 512,
+};
 
 static void set_be16(uint8_t *data, uint16_t value)
 {
@@ -97,6 +124,7 @@ static void build_elf(uint64_t physical_address, uint64_t memory_size)
     selected = 0;
     selected_position = 0;
     write_count = 0;
+    fail_at = 0;
 }
 
 static FirmwareBootInputs inputs(void)
@@ -113,6 +141,14 @@ static FirmwareBootInputs inputs(void)
         },
     };
 
+    if (disk_input) {
+        fat_file = (FirmwareFatFile) {
+            .partition = &disk, .fat = 1, .data = 2, .sectors_per_cluster = 1,
+            .clusters = sizeof(kernel) / 512, .start = 2, .cursor = 2,
+            .size = kernel_size,
+        };
+        firmware_fat_payload(&fat_file, &result.kernel);
+    }
     return result;
 }
 
@@ -255,7 +291,39 @@ static void test_entry_and_interpreter_failures(void)
     expect_failure(&boot_inputs, "unsupported MMIX ELF interpreter");
 }
 
-int main(void)
+static void test_segment_limit(void)
+{
+    build_elf(0x4000, 8);
+    kernel_size = sizeof(kernel);
+    for (unsigned int i = 0; i <= MMIX_MAX_LOAD_SEGMENTS; i++) {
+        set_program_header(i, PT_LOAD, PF_X, 0, 0x4000 + 4 * i, 0, 4);
+    }
+    set_be16(kernel + 56, MMIX_MAX_LOAD_SEGMENTS);
+    FirmwareBootInputs in = inputs();
+    const char *error = NULL;
+
+    assert(firmware_preflight_elf(&in, &error));
+    set_be16(kernel + 56, MMIX_MAX_LOAD_SEGMENTS + 1);
+    expect_failure(&in, "too many MMIX ELF load segments");
+    assert(!in.segment_count);
+}
+
+static void test_late_disk_error(void)
+{
+    build_elf(0x4000, 1028);
+    set_program_header(0, PT_LOAD, PF_X, 512, 0x4000, 1024, 1028);
+    kernel_size = 1536;
+    FirmwareBootInputs in = inputs();
+    const char *error = NULL;
+
+    assert(firmware_preflight_elf(&in, &error));
+    fail_at = 4;
+    assert(!firmware_commit_elf(&in, &error));
+    assert(!strcmp(error, "FAT32 file read failed"));
+    assert(write_count == 512 && ram[0x4200] == 0xa5);
+}
+
+static void test_elf_source(void)
 {
     test_valid_elf();
     test_ram_endpoint();
@@ -263,6 +331,15 @@ int main(void)
     test_segment_failures();
     test_overlapping_segments();
     test_entry_and_interpreter_failures();
+    test_segment_limit();
+}
+
+int main(void)
+{
+    test_elf_source();
+    disk_input = true;
+    test_elf_source();
+    test_late_disk_error();
     puts("MMIX firmware ELF tests passed");
     return 0;
 }

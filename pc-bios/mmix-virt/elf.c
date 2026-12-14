@@ -19,14 +19,6 @@
 #define PT_INTERP 3
 #define PF_X 1
 
-typedef struct ELFSegment {
-    uint64_t offset;
-    uint64_t virtual_address;
-    uint64_t physical_address;
-    uint64_t file_size;
-    uint64_t memory_size;
-} ELFSegment;
-
 typedef struct ELFImage {
     uint64_t entry;
     uint64_t table_offset;
@@ -55,19 +47,23 @@ static bool range_valid(uint64_t start, uint64_t size, uint64_t limit)
     return start <= limit && size <= limit - start;
 }
 
-static bool read_file(const FirmwareFile *file, uint64_t offset,
-                      uint8_t *data, uint32_t size)
+static void seek_fw_cfg(const FirmwareFile *file, uint64_t offset)
 {
-    uint64_t i;
-
-    if (!range_valid(offset, size, file->size)) {
-        return false;
-    }
     firmware_fw_cfg_select(file->selector);
-    for (i = 0; i < offset; i++) {
+    while (offset--) {
         firmware_fw_cfg_read8();
     }
-    for (i = 0; i < size; i++) {
+}
+
+/* Callers validate the entire header or segment extent before reading. */
+static bool read_file(const FirmwareFile *file, uint32_t offset,
+                      uint8_t *data, uint32_t size, const char **error)
+{
+    if (file->read) {
+        return file->read(file->opaque, offset, data, size, error);
+    }
+    seek_fw_cfg(file, offset);
+    for (uint32_t i = 0; i < size; i++) {
         data[i] = firmware_fw_cfg_read8();
     }
     return true;
@@ -106,8 +102,11 @@ static bool validate_header(const FirmwareFile *file, uint8_t *header,
     static const uint8_t magic[] = { 0x7f, 'E', 'L', 'F' };
     uint32_t i;
 
-    if (!read_file(file, 0, header, ELF_HEADER_SIZE)) {
+    if (file->size < ELF_HEADER_SIZE) {
         *error = "truncated MMIX ELF header";
+        return false;
+    }
+    if (!read_file(file, 0, header, ELF_HEADER_SIZE, error)) {
         return false;
     }
     for (i = 0; i < sizeof(magic); i++) {
@@ -181,15 +180,15 @@ static bool validate_segment(const FirmwareBootInputs *inputs,
 
 static bool read_program_header(const FirmwareBootInputs *inputs,
                                 const ELFImage *image, uint16_t index,
-                                uint8_t *header)
+                                uint8_t *header, const char **error)
 {
     return read_file(&inputs->kernel,
                      image->table_offset +
                      (uint64_t)index * ELF_PROGRAM_HEADER_SIZE,
-                     header, ELF_PROGRAM_HEADER_SIZE);
+                     header, ELF_PROGRAM_HEADER_SIZE, error);
 }
 
-static bool preflight_elf(const FirmwareBootInputs *inputs, ELFImage *image,
+static bool preflight_elf(FirmwareBootInputs *inputs, ELFImage *image,
                           const char **error)
 {
     uint8_t header[ELF_HEADER_SIZE];
@@ -224,8 +223,7 @@ static bool preflight_elf(const FirmwareBootInputs *inputs, ELFImage *image,
         uint32_t flags;
         uint16_t j;
 
-        if (!read_program_header(inputs, image, i, program_header)) {
-            *error = "truncated MMIX ELF program header table";
+        if (!read_program_header(inputs, image, i, program_header, error)) {
             return false;
         }
         type = data_be32(program_header);
@@ -243,25 +241,22 @@ static bool preflight_elf(const FirmwareBootInputs *inputs, ELFImage *image,
         if (segment.memory_size == 0) {
             continue;
         }
-        load_count++;
-        for (j = 0; j < i; j++) {
-            uint8_t previous_header[ELF_PROGRAM_HEADER_SIZE];
-            ELFSegment previous;
+        if (load_count == MMIX_MAX_LOAD_SEGMENTS) {
+            *error = "too many MMIX ELF load segments";
+            return false;
+        }
+        for (j = 0; j < load_count; j++) {
+            const ELFSegment *previous = &inputs->segments[j];
 
-            if (!read_program_header(inputs, image, j, previous_header) ||
-                data_be32(previous_header) != PT_LOAD) {
-                continue;
-            }
-            decode_segment(previous_header, &previous);
-            if (previous.memory_size != 0 &&
-                ranges_overlap(segment.physical_address,
+            if (ranges_overlap(segment.physical_address,
                                segment.memory_size,
-                               previous.physical_address,
-                               previous.memory_size)) {
+                               previous->physical_address,
+                               previous->memory_size)) {
                 *error = "overlapping MMIX ELF load segments";
                 return false;
             }
         }
+        inputs->segments[load_count++] = segment;
         if ((flags & PF_X) && segment.memory_size >= 4 &&
             image->entry % 4 == 0 &&
             image->entry >= segment.virtual_address &&
@@ -278,32 +273,56 @@ static bool preflight_elf(const FirmwareBootInputs *inputs, ELFImage *image,
         *error = "invalid MMIX ELF entry";
         return false;
     }
+    inputs->segment_count = load_count;
     return true;
 }
 
-static void commit_segment(const FirmwareFile *file,
-                           const ELFSegment *segment)
+static bool commit_segment(const FirmwareFile *file,
+                           const ELFSegment *segment, const char **error)
 {
-    uint64_t i;
+    uint64_t i = 0;
 
-    firmware_fw_cfg_select(file->selector);
-    for (i = 0; i < segment->offset; i++) {
-        firmware_fw_cfg_read8();
-    }
-    for (i = 0; i < segment->file_size; i++) {
-        firmware_physical_write8(segment->physical_address + i,
-                                 firmware_fw_cfg_read8());
+    if (!file->read) {
+        /* Stream sequentially without reselecting fw_cfg between chunks. */
+        seek_fw_cfg(file, segment->offset);
+        for (; i < segment->file_size; i++) {
+            firmware_physical_write8(segment->physical_address + i,
+                                     firmware_fw_cfg_read8());
+        }
+    } else {
+        uint8_t buf[512];
+
+        while (i < segment->file_size) {
+            uint32_t n = segment->file_size - i;
+
+            if (n > sizeof(buf)) {
+                n = sizeof(buf);
+            }
+            if (!read_file(file, segment->offset + i, buf, n, error)) {
+                return false;
+            }
+            for (uint32_t j = 0; j < n; j++, i++) {
+                firmware_physical_write8(segment->physical_address + i, buf[j]);
+            }
+        }
     }
     for (; i < segment->memory_size; i++) {
         firmware_physical_write8(segment->physical_address + i, 0);
     }
+    return true;
 }
 
 bool firmware_preflight_elf(FirmwareBootInputs *inputs, const char **error)
 {
     ELFImage image = { 0 };
 
-    if (!inputs->kernel.present || !preflight_elf(inputs, &image, error)) {
+    inputs->segment_count = 0;
+    inputs->kernel_entry = 0;
+    if (!inputs->kernel.present) {
+        *error = "missing MMIX ELF payload";
+        return false;
+    }
+    if (!preflight_elf(inputs, &image, error)) {
         return false;
     }
     inputs->kernel_entry = image.entry;
@@ -314,30 +333,16 @@ bool firmware_elf_ownership_overlap(const FirmwareBootInputs *inputs,
                                     uint64_t base, uint64_t size,
                                     uint64_t *collision_base)
 {
-    ELFImage image = { 0 };
-    uint8_t program_header[ELF_PROGRAM_HEADER_SIZE];
     uint64_t end = base + size;
     uint16_t i;
-    const char *error;
 
-    if (!preflight_elf(inputs, &image, &error)) {
-        return true;
-    }
-    for (i = 0; i < image.entry_count; i++) {
-        ELFSegment segment;
+    for (i = 0; i < inputs->segment_count; i++) {
+        const ELFSegment *segment = &inputs->segments[i];
         uint64_t segment_base;
         uint64_t segment_end;
 
-        read_program_header(inputs, &image, i, program_header);
-        if (data_be32(program_header) != PT_LOAD) {
-            continue;
-        }
-        decode_segment(program_header, &segment);
-        if (segment.memory_size == 0) {
-            continue;
-        }
-        segment_base = segment.physical_address & ~(MMIX_RAM_ALIGNMENT - 1);
-        segment_end = (segment.physical_address + segment.memory_size +
+        segment_base = segment->physical_address & ~(MMIX_RAM_ALIGNMENT - 1);
+        segment_end = (segment->physical_address + segment->memory_size +
                        MMIX_RAM_ALIGNMENT - 1) & ~(MMIX_RAM_ALIGNMENT - 1);
         if (base < segment_end && segment_base < end) {
             if (collision_base != 0) {
@@ -349,26 +354,18 @@ bool firmware_elf_ownership_overlap(const FirmwareBootInputs *inputs,
     return false;
 }
 
-void firmware_commit_elf(const FirmwareBootInputs *inputs)
+bool firmware_commit_elf(const FirmwareBootInputs *inputs, const char **error)
 {
-    ELFImage image = { 0 };
-    uint8_t program_header[ELF_PROGRAM_HEADER_SIZE];
-    uint16_t i;
-    const char *error;
-
-    preflight_elf(inputs, &image, &error);
-    for (i = 0; i < image.entry_count; i++) {
-        ELFSegment segment;
-
-        read_program_header(inputs, &image, i, program_header);
-        if (data_be32(program_header) != PT_LOAD) {
-            continue;
-        }
-        decode_segment(program_header, &segment);
-        if (segment.memory_size != 0) {
-            commit_segment(&inputs->kernel, &segment);
+    if (!inputs->segment_count) {
+        *error = "no validated MMIX ELF segments";
+        return false;
+    }
+    for (unsigned int i = 0; i < inputs->segment_count; i++) {
+        if (!commit_segment(&inputs->kernel, &inputs->segments[i], error)) {
+            return false;
         }
     }
+    return true;
 }
 
 bool firmware_load_elf(FirmwareBootInputs *inputs, const char **error)
@@ -376,6 +373,5 @@ bool firmware_load_elf(FirmwareBootInputs *inputs, const char **error)
     if (!firmware_preflight_elf(inputs, error)) {
         return false;
     }
-    firmware_commit_elf(inputs);
-    return true;
+    return firmware_commit_elf(inputs, error);
 }

@@ -19,4 +19,5 @@ bool firmware_fat_open(FirmwareFatFile *f, const FirmwareDisk *partition,
                        const char **error);
 bool firmware_fat_read(FirmwareFatFile *f, uint32_t offset, uint8_t *out,
                        uint32_t size, const char **error);
+void firmware_fat_payload(FirmwareFatFile *f, FirmwareFile *payload);
 #endif

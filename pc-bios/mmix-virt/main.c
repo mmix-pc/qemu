@@ -73,12 +73,12 @@ __attribute__((noreturn)) void mmix_firmware_main(void)
         uart_putc('\n');
     } else if (!inputs.kernel.present) {
         uart_puts("MMIX firmware: no kernel payload\n");
-    } else if (!firmware_prepare_boot(&inputs, &plan, &error)) {
+    } else if (!firmware_prepare_boot(&inputs, &plan, &error) ||
+               !firmware_commit_boot_data(&inputs, &plan, &error)) {
         uart_puts("MMIX firmware: ");
         uart_puts(error);
         uart_putc('\n');
     } else {
-        firmware_commit_boot_data(&inputs, &plan);
         firmware_release_cpus(&inputs, &plan);
     }
     firmware_panic();

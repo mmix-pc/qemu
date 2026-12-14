@@ -29,7 +29,20 @@ typedef struct FirmwareFile {
     uint32_t size;
     uint16_t selector;
     bool present;
+    /* NULL for a fw_cfg selector. */
+    bool (*read)(void *opaque, uint32_t offset, uint8_t *buf, uint32_t size,
+                 const char **error);
+    void *opaque;
 } FirmwareFile;
+
+#define MMIX_MAX_LOAD_SEGMENTS 64
+typedef struct ELFSegment {
+    uint64_t offset;
+    uint64_t virtual_address;
+    uint64_t physical_address;
+    uint64_t file_size;
+    uint64_t memory_size;
+} ELFSegment;
 
 typedef struct FirmwareRange {
     uint64_t base;
@@ -54,6 +67,8 @@ typedef struct FirmwareBootInputs {
     FirmwareRange ram;
     FirmwareRange reserved[MMIX_MAX_RESERVED_RANGES];
     uint64_t kernel_entry;
+    ELFSegment segments[MMIX_MAX_LOAD_SEGMENTS];
+    unsigned int segment_count;
     uint32_t fdt_struct;
     uint32_t fdt_struct_size;
     uint32_t fdt_strings;
@@ -90,12 +105,12 @@ bool firmware_preflight_elf(FirmwareBootInputs *inputs, const char **error);
 bool firmware_elf_ownership_overlap(const FirmwareBootInputs *inputs,
                                     uint64_t base, uint64_t size,
                                     uint64_t *collision_base);
-void firmware_commit_elf(const FirmwareBootInputs *inputs);
+bool firmware_commit_elf(const FirmwareBootInputs *inputs, const char **error);
 bool firmware_load_elf(FirmwareBootInputs *inputs, const char **error);
 bool firmware_prepare_boot(FirmwareBootInputs *inputs,
                            FirmwareBootPlan *plan, const char **error);
-void firmware_commit_boot_data(const FirmwareBootInputs *inputs,
-                               const FirmwareBootPlan *plan);
+bool firmware_commit_boot_data(const FirmwareBootInputs *inputs,
+                               const FirmwareBootPlan *plan, const char **error);
 void firmware_release_cpus(const FirmwareBootInputs *inputs,
                            const FirmwareBootPlan *plan);
 void firmware_enter_kernel(uint64_t cpu_id, uint64_t fdt,

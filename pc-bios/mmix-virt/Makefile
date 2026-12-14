@@ -64,8 +64,8 @@ $(TARGET): $(ELF)
 $(DISCOVERY_TEST): test-discovery.c fw-cfg.c fdt.c boot-disk.c firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
-$(ELF_TEST): test-elf.c elf.c firmware.h | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -o $@ test-elf.c elf.c
+$(ELF_TEST): test-elf.c elf.c fat32.c firmware.h fat32.h disk.h | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
 $(DISK_TEST): test-disk.c disk.h firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ test-disk.c

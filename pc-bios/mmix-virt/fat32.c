@@ -7,6 +7,19 @@
 #define SECTOR MMIX_DISK_SECTOR_SIZE
 #define EOC 0x0ffffff8U
 
+static bool read_payload(void *opaque, uint32_t offset, uint8_t *out,
+                         uint32_t size, const char **error)
+{
+    return firmware_fat_read(opaque, offset, out, size, error);
+}
+
+void firmware_fat_payload(FirmwareFatFile *f, FirmwareFile *payload)
+{
+    *payload = (FirmwareFile) {
+        .size = f->size, .present = true, .opaque = f, .read = read_payload,
+    };
+}
+
 static uint32_t le16(const uint8_t *p)
 {
     return p[0] | (uint32_t)p[1] << 8;
