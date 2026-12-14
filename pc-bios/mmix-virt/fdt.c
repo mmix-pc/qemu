@@ -48,6 +48,9 @@ typedef struct FDTNames {
 } FDTNames;
 
 typedef struct FDTNode {
+    bool is_soc;
+    bool is_virtio;
+    char name[FDT_NAME_SIZE];
     bool is_cpus;
     bool is_reserved_memory;
     bool parent_is_cpus;
@@ -399,6 +402,7 @@ static bool handle_property(FDTState *state, uint32_t name_offset,
         node->is_cpu = string_equal(data, size, "cpu");
         node->is_memory = string_equal(data, size, "memory");
     } else if (name_offset == state->names.compatible) {
+        node->is_virtio = compatible_contains(data, size, "virtio,mmio");
         node->is_fw_cfg = compatible_contains(data, size,
                                               "qemu,fw-cfg-mmio");
     } else if (name_offset == state->names.reg) {
@@ -418,6 +422,23 @@ static bool handle_property(FDTState *state, uint32_t name_offset,
 static bool finish_node(FDTState *state, uint32_t token_position)
 {
     FDTNode *node = &state->nodes[state->depth - 1];
+
+    if (node->is_virtio && state->depth == 3 && state->nodes[1].is_soc) {
+        FirmwareBootInputs *in = state->inputs;
+        FirmwareTransport *transport;
+        uint32_t i;
+
+        if (in->transport_count == MMIX_MAX_VIRTIO_TRANSPORTS ||
+            node->reg_size != 16 || data_be64(node->reg + 8) < 12 ||
+            (data_be64(node->reg) & UINT64_C(0x8000000000000003))) {
+            return false;
+        }
+        transport = &in->transports[in->transport_count++];
+        transport->base = data_be64(node->reg);
+        __builtin_memcpy(transport->path, "/soc/", 5);
+        for (i = 0; (transport->path[5 + i] = node->name[i]); i++) {
+        }
+    }
 
     if (node->is_memory) {
         if (state->have_ram || state->root_address_cells != 2 ||
@@ -478,16 +499,22 @@ static bool finish_node(FDTState *state, uint32_t token_position)
 static bool begin_node(FDTState *state, FDTReader *reader)
 {
     FDTNode *node;
-    char name[FDT_NAME_SIZE];
+    char *name;
     uint32_t i;
 
-    if (state->depth == FDT_MAX_DEPTH || !read_node_name(reader, name)) {
+    if (state->depth == FDT_MAX_DEPTH) {
         return false;
     }
     node = &state->nodes[state->depth];
     for (i = 0; i < sizeof(*node); i++) {
         ((uint8_t *)node)[i] = 0;
     }
+    name = node->name;
+    if (!read_node_name(reader, name)) {
+        return false;
+    }
+    node->is_soc = state->depth == 1 &&
+                   string_equal((uint8_t *)name, 4, "soc");
     if (state->depth != 0) {
         FDTNode *parent = &state->nodes[state->depth - 1];
 

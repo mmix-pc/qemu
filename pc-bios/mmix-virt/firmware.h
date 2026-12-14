@@ -36,8 +36,18 @@ typedef struct FirmwareRange {
     uint64_t size;
 } FirmwareRange;
 
+#define MMIX_MAX_VIRTIO_TRANSPORTS 32
+
+typedef struct FirmwareTransport {
+    uint64_t base;
+    char path[sizeof("/soc/") + 63];
+} FirmwareTransport;
+
 typedef struct FirmwareBootInputs {
     FirmwareFile fdt;
+    FirmwareFile bootorder;
+    FirmwareTransport transports[MMIX_MAX_VIRTIO_TRANSPORTS];
+    uint32_t transport_count;
     FirmwareFile kernel;
     FirmwareFile initrd;
     FirmwareFile command_line;
@@ -73,6 +83,9 @@ _Static_assert(sizeof(uint64_t) == 8, "unexpected MMIX octa size");
 bool firmware_discover_boot_inputs(FirmwareBootInputs *inputs,
                                    const char **error);
 bool firmware_validate_fdt(FirmwareBootInputs *inputs, const char **error);
+const FirmwareTransport *firmware_select_boot_disk(const FirmwareBootInputs *in,
+                                                   const char **error);
+uint32_t firmware_virtio_read32(uint64_t address);
 bool firmware_preflight_elf(FirmwareBootInputs *inputs, const char **error);
 bool firmware_elf_ownership_overlap(const FirmwareBootInputs *inputs,
                                     uint64_t base, uint64_t size,

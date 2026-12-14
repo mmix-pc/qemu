@@ -134,6 +134,9 @@ static bool record_known_file(FirmwareBootInputs *inputs,
     if (name_equal(entry->name, "etc/fdt")) {
         return record_file(&inputs->fdt, entry);
     }
+    if (name_equal(entry->name, "bootorder")) {
+        return record_file(&inputs->bootorder, entry);
+    }
     if (name_equal(entry->name, "opt/mmix/kernel")) {
         return record_file(&inputs->kernel, entry);
     }

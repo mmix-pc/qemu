@@ -12,7 +12,7 @@ TARGET = $(BUILD_DIR)/mmix-virt.bin
 ELF = $(BUILD_DIR)/mmix-virt.elf
 OBJECTS = $(BUILD_DIR)/start.o $(BUILD_DIR)/main.o \
 	$(BUILD_DIR)/fw-cfg.o $(BUILD_DIR)/fdt.o $(BUILD_DIR)/elf.o \
-	$(BUILD_DIR)/boot.o $(BUILD_DIR)/runtime.o
+	$(BUILD_DIR)/boot.o $(BUILD_DIR)/boot-disk.o $(BUILD_DIR)/runtime.o
 CHECKED_IN_IMAGE = ../mmix-virt.bin
 DISCOVERY_TEST = $(BUILD_DIR)/test-discovery
 ELF_TEST = $(BUILD_DIR)/test-elf
@@ -43,8 +43,8 @@ $(ELF): $(OBJECTS) mmix-virt.ld
 $(TARGET): $(ELF)
 	$(LLVM_OBJCOPY) -O binary $< $@
 
-$(DISCOVERY_TEST): test-discovery.c fw-cfg.c fdt.c firmware.h | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -o $@ test-discovery.c fw-cfg.c fdt.c
+$(DISCOVERY_TEST): test-discovery.c fw-cfg.c fdt.c boot-disk.c firmware.h | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
 $(ELF_TEST): test-elf.c elf.c firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ test-elf.c elf.c

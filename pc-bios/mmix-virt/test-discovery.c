@@ -175,6 +175,18 @@ static uint32_t build_fdt(void)
     put_property(&structure, compatible, fw_cfg, sizeof(fw_cfg));
     put_property(&structure, reg, fw_cfg_reg, sizeof(fw_cfg_reg));
     put_be32(&structure, FDT_END_NODE);
+    put_node(&structure, "soc");
+    for (unsigned int i = 0; i < 2; i++) {
+        uint8_t range[16] = { 0 };
+
+        put_node(&structure, i ? "virtio_mmio@2000" : "virtio_mmio@1000");
+        set_be32(range + 4, (i + 1) * 0x1000);
+        set_be32(range + 12, 0x200);
+        put_property(&structure, compatible, "virtio,mmio", 12);
+        put_property(&structure, reg, range, sizeof(range));
+        put_be32(&structure, FDT_END_NODE);
+    }
+    put_be32(&structure, FDT_END_NODE);
     put_be32(&structure, FDT_END_NODE);
     put_be32(&structure, FDT_END);
 
@@ -380,6 +392,59 @@ static void test_invalid_optional_files(void)
     expect_failure("unterminated command line");
 }
 
+static uint32_t versions[2], devices[2];
+
+uint32_t firmware_virtio_read32(uint64_t address)
+{
+    unsigned int slot = (address >> 12) - 1;
+
+    assert(slot < 2);
+    switch (address & 0xfff) {
+    case 0:
+        return 0x74726976;
+    case 4:
+        return versions[slot];
+    case 8:
+        return devices[slot];
+    default:
+        assert(0);
+        return 0;
+    }
+}
+
+static void test_disk_selection(void)
+{
+    static const uint8_t ranked[] = "/virtio-mmio@0000000000002000/disk@0,0\n"
+                                    "/virtio-mmio@0000000000001000/disk@0,0";
+    FirmwareBootInputs inputs;
+    const FirmwareTransport *chosen;
+    const char *error = NULL;
+
+    reset_files(false);
+    assert(firmware_discover_boot_inputs(&inputs, &error));
+    assert(inputs.transport_count == 2);
+    devices[0] = devices[1] = 2;
+    versions[0] = versions[1] = 1;
+    assert(!firmware_select_boot_disk(&inputs, &error));
+    assert(!strcmp(error, "no eligible boot disk"));
+    versions[0] = 2;
+    chosen = firmware_select_boot_disk(&inputs, &error);
+    assert(chosen && !strcmp(chosen->path, "/soc/virtio_mmio@1000"));
+    versions[1] = 2;
+    assert(!firmware_select_boot_disk(&inputs, &error));
+    assert(!strcmp(error, "ambiguous boot disk"));
+
+    file_count = 0;
+    add_file("bootorder", ranked, sizeof(ranked));
+    add_file("etc/fdt", fdt_data, build_fdt());
+    build_directory();
+    assert(firmware_discover_boot_inputs(&inputs, &error));
+    chosen = firmware_select_boot_disk(&inputs, &error);
+    assert(chosen && !strcmp(chosen->path, "/soc/virtio_mmio@2000"));
+    devices[1] = 1;
+    assert(firmware_select_boot_disk(&inputs, &error) == &inputs.transports[0]);
+}
+
 int main(void)
 {
     test_valid_inputs();
@@ -388,6 +453,7 @@ int main(void)
     test_malformed_fdt();
     test_duplicate_file();
     test_invalid_optional_files();
+    test_disk_selection();
     puts("MMIX firmware discovery tests passed");
     return 0;
 }

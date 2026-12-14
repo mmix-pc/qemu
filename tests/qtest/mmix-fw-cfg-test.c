@@ -158,6 +158,23 @@ static void mmix_dump_firmware_fdt(const char *dtb, const char *bios,
     g_assert_cmpint(wait_status, ==, 0);
 }
 
+static void test_mmix_fw_cfg_disk_order(void)
+{
+    static const char expected[] =
+        "/virtio-mmio@0001000040010000/disk@0,0\n"
+        "/virtio-mmio@0001000040000000/disk@0,0";
+    QTestState *qts = qtest_init(
+        "-machine virt -bios none "
+        "-drive if=none,id=a,format=raw,file=null-co:// "
+        "-drive if=none,id=b,format=raw,file=null-co:// "
+        "-device virtio-blk-device,drive=a,bootindex=2 "
+        "-device virtio-blk-device,drive=b,bootindex=1");
+    g_autofree MMIXFWCfgDirectory *files = mmix_fw_cfg_read_directory(qts);
+
+    mmix_assert_file_bytes(qts, files, "bootorder", expected, sizeof(expected));
+    qtest_quit(qts);
+}
+
 static void test_mmix_fw_cfg_standard_entries(void)
 {
     QTestState *qts = qtest_init("-machine virt -bios none -smp 2");
@@ -332,6 +349,7 @@ static void test_mmix_fw_cfg_direct_boot_has_no_firmware_files(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    qtest_add_func("/mmix/fw-cfg/disk-order", test_mmix_fw_cfg_disk_order);
     qtest_add_func("/mmix/fw-cfg/standard-entries",
                    test_mmix_fw_cfg_standard_entries);
     qtest_add_func("/mmix/fw-cfg/firmware-files",
