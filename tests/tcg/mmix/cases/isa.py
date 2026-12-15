@@ -3567,9 +3567,10 @@ ISA_TESTS = [
             [
                 wyde(SETL, R1, 0x80),  # handler address
                 insn(PUT, SR_TT, 0, R1),
+                *set_octa(R3, 0x8000000000000300),
+                insn(LDOU, R4, R3, R0),  # cache the privileged translation
                 *set_octa(R2, RQ_PROGRAM_K | RQ_PROGRAM_N),
                 insn(PUT, SR_K, 0, R2),
-                *set_octa(R3, 0x8000000000000300),
                 insn(LDOU, R4, R3, R0),
                 wyde(SETL, R5, 0x00ff),    # skipped
             ],
@@ -3589,7 +3590,7 @@ ISA_TESTS = [
             R40: RQ_PROGRAM_N,
             R41: RQ_PROGRAM_N | int.from_bytes(insn(LDOU, R4, R3, R0),
                                                 "big"),
-            R42: 0x30,
+            R42: 0x34,
             R43: 0,
         },
     ),
