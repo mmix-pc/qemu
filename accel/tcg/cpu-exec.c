@@ -478,6 +478,8 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit)
                          last_tb->tc.ptr, pc, lookup_symbol(pc));
             }
         }
+        /* No instruction ran, so a pending single-step is not complete. */
+        return last_tb;
     }
 
     /*
