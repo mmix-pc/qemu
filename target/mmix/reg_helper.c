@@ -366,8 +366,6 @@ void mmix_cpu_set_rq_bits(CPUMMIXState *env, uint64_t bits)
 
 #define MMIX_RU_PATTERN_SHIFT 56
 #define MMIX_RU_MASK_SHIFT 48
-#define MMIX_RU_COUNT_NEGATIVE (1ULL << 47)
-#define MMIX_RU_COUNT_MASK (MMIX_RU_COUNT_NEGATIVE - 1)
 
 static void mmix_cpu_count_usage(CPUMMIXState *env, uint32_t insn,
                                  uint64_t location)

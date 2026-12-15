@@ -113,6 +113,15 @@ static TCGTBCPUState mmix_get_tb_cpu_state(CPUState *cs)
          mmix_instruction_security_cause(env->pc, env->sregs[MMIX_SREG_RK]))) {
         flags |= MMIX_TB_CHECK_SECURITY;
     }
+    /*
+     * One TB retires at most CF_COUNT_MASK + 1 instructions. An initial
+     * rI of zero wraps on the first decrement rather than expiring.
+     */
+    if (!(flags & MMIX_TB_CHECK_SECURITY) &&
+        !(env->sregs[MMIX_SREG_RU] & ~MMIX_RU_COUNT_MASK) &&
+        env->sregs[MMIX_SREG_RI] - 1 > CF_COUNT_MASK) {
+        flags |= MMIX_TB_INLINE_RETIRE;
+    }
 
     if (env->insn_replay.active) {
         cs_base = MMIX_TB_REPLAY_FLAG | env->insn_replay.insn;

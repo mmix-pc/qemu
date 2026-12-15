@@ -5194,6 +5194,21 @@ ISA_TESTS = [
         },
     ),
     MMIXTest(
+        "interval-counter-expiry-in-chained-loop",
+        b"".join([
+            wyde(SETL, R1, 601),
+            wyde(SETL, R2, 300),
+            insn(PUT, SR_I, 0, R1),
+            insn(SUBUI, R2, R2, 1),
+            branch(BNZB, R2, 0xffff),
+            insn(GET, R40, 0, SR_I),
+            insn(GET, R41, 0, SR_Q),
+            halt(),
+        ]),
+        pc=0x1c,
+        regs={R40: 0, R41: RQ_INTERVAL},
+    ),
+    MMIXTest(
         "interval-counter-counts-negative-address-instructions",
         program_with_regions(
             (0, [
@@ -5219,6 +5234,33 @@ ISA_TESTS = [
         ]),
         pc=0x8,
         regs={R40: 0, R41: 1},
+    ),
+    MMIXTest(
+        "usage-counter-default-wrap",
+        b"".join([
+            *set_octa(R1, RU_COUNT_MASK - 1),
+            insn(PUT, SR_U, 0, R1),
+            insn(SWYM, 0, 0, 0),
+            insn(GET, R40, 0, SR_U),
+            halt(),
+        ]),
+        pc=0x1c,
+        regs={R40: 0},
+    ),
+    MMIXTest(
+        "usage-counter-default-wrap-at-interval-expiry",
+        b"".join([
+            *set_octa(R1, RU_COUNT_MASK - 2),
+            insn(PUT, SR_U, 0, R1),
+            insn(PUTI, SR_I, 0, 2),
+            insn(SWYM, 0, 0, 0),
+            insn(GET, R40, 0, SR_U),
+            insn(GET, R41, 0, SR_I),
+            insn(GET, R42, 0, SR_Q),
+            halt(),
+        ]),
+        pc=0x28,
+        regs={R40: 0, R41: 0xffffffffffffffff, R42: RQ_INTERVAL},
     ),
     MMIXTest(
         "usage-counter-opcode-selection",

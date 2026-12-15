@@ -32,6 +32,7 @@ typedef struct DisasContext {
     bool masked_memory_access;
     bool hosted_memory;
     bool arithmetic;
+    bool inline_retire;
 } DisasContext;
 
 static vaddr mmix_next_pc(const DisasContext *ctx)
@@ -120,9 +121,33 @@ static void gen_begin_arithmetic(DisasContext *ctx)
                    offsetof(CPUMMIXState, arithmetic_events));
 }
 
+static TCGv_i64 gen_load_sreg(unsigned reg)
+{
+    TCGv_i64 val = tcg_temp_new_i64();
+
+    tcg_gen_ld_i64(val, tcg_env, offsetof(CPUMMIXState, sregs[reg]));
+    return val;
+}
+
 static void gen_complete_instruction(DisasContext *ctx,
                                      TCGv_i64 continuation)
 {
+    if (ctx->inline_retire) {
+        TCGv_i64 interval = gen_load_sreg(MMIX_SREG_RI);
+
+        tcg_gen_subi_i64(interval, interval, 1);
+        tcg_gen_st_i64(interval, tcg_env, offsetof(CPUMMIXState,
+                                                   sregs[MMIX_SREG_RI]));
+        if ((int64_t)ctx->insn_pc >= 0) {
+            TCGv_i64 usage = gen_load_sreg(MMIX_SREG_RU);
+
+            tcg_gen_addi_i64(usage, usage, 1);
+            tcg_gen_andi_i64(usage, usage, MMIX_RU_COUNT_MASK);
+            tcg_gen_st_i64(usage, tcg_env, offsetof(CPUMMIXState,
+                                                    sregs[MMIX_SREG_RU]));
+        }
+        return;
+    }
     gen_helper_mmix_complete_instruction(
         tcg_env, ctx->security_cause, tcg_constant_i32(ctx->insn),
         continuation);
@@ -136,26 +161,23 @@ static void gen_goto_tb(DisasContext *ctx, unsigned tb_slot_idx, vaddr dest)
             tcg_env, tcg_constant_i32(ctx->insn), tcg_constant_i64(dest));
     }
     gen_complete_instruction(ctx, tcg_constant_i64(dest));
-    /* A security check can change rK or consume a deferred spill request. */
-    if (!ctx->replay && !(ctx->base.tb->flags & MMIX_TB_CHECK_SECURITY) &&
+    if (!ctx->replay && ctx->inline_retire &&
         translator_use_goto_tb(&ctx->base, dest)) {
+        TCGLabel *lookup = gen_new_label();
+        TCGv_i64 interval = gen_load_sreg(MMIX_SREG_RI);
+
+        /* Direct chaining bypasses the next block's retirement-mode lookup. */
+        tcg_gen_subi_i64(interval, interval, 1);
+        tcg_gen_brcondi_i64(TCG_COND_LEU, interval, CF_COUNT_MASK, lookup);
         tcg_gen_goto_tb(tb_slot_idx);
         tcg_gen_movi_i64(cpu_pc, dest);
         tcg_gen_movi_i64(cpu_npc, dest + 4);
         tcg_gen_exit_tb(ctx->base.tb, tb_slot_idx);
-    } else {
-        tcg_gen_movi_i64(cpu_pc, dest);
-        tcg_gen_movi_i64(cpu_npc, dest + 4);
-        tcg_gen_lookup_and_goto_ptr();
+        gen_set_label(lookup);
     }
-}
-
-static TCGv_i64 gen_load_sreg(unsigned reg)
-{
-    TCGv_i64 val = tcg_temp_new_i64();
-
-    tcg_gen_ld_i64(val, tcg_env, offsetof(CPUMMIXState, sregs[reg]));
-    return val;
+    tcg_gen_movi_i64(cpu_pc, dest);
+    tcg_gen_movi_i64(cpu_npc, dest + 4);
+    tcg_gen_lookup_and_goto_ptr();
 }
 
 static TCGv_ptr gen_local_reg_base(unsigned reg)
@@ -1136,8 +1158,11 @@ static bool gen_put(DisasContext *ctx, arg_xyz *a, bool immediate)
     gen_helper_mmix_put_sreg(tcg_env, tcg_constant_i32(ctx->insn),
                              tcg_constant_i32(a->x),
                              gen_load_z(a, immediate));
-    if (a->x == MMIX_SREG_RK || a->x == MMIX_SREG_RV ||
-        a->x == MMIX_SREG_RC) {
+    if (a->x == MMIX_SREG_RU || a->x == MMIX_SREG_RI) {
+        /* Retire PUT and the rest of this TB under the new counter state. */
+        ctx->inline_retire = false;
+    } else if (a->x == MMIX_SREG_RK || a->x == MMIX_SREG_RV ||
+               a->x == MMIX_SREG_RC) {
         ctx->base.is_jmp = DISAS_TOO_MANY;
     }
     return true;
@@ -1499,6 +1524,7 @@ static void mmix_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     target_ulong page_insns;
 
     ctx->env = cpu_env(cs);
+    ctx->inline_retire = dcbase->tb->flags & MMIX_TB_INLINE_RETIRE;
     ctx->hosted_memory = mmix_cpu_hosted_memory_enabled(ctx->env);
     ctx->replay = dcbase->tb->cs_base & MMIX_TB_REPLAY_FLAG;
     ctx->substitute_operands =
