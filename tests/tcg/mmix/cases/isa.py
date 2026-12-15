@@ -5338,6 +5338,27 @@ ISA_TESTS = [
         },
     ),
     MMIXTest(
+        "register-window-boundaries",
+        b"".join([
+            wyde(SETL, R31, 0xaa),
+            wyde(SETL, R32, 0xbb),
+            insn(PUTI, SR_L, 0, 0),
+            insn(ADDI, R40, R31, 1),  # marginal, despite stale ring contents
+            insn(ADDI, R41, R32, 1),  # global at rG = 32
+            insn(ADDU, R255, R40, R41),
+            insn(PUTI, SR_G, 0, 255),
+            insn(ADDU, R255, R255, R32),  # now marginal, not the old global
+            insn(ADDI, R32, R255, 3),  # grow the window; $255 remains global
+            insn(ADDI, R255, R32, 4),
+            insn(PUTI, SR_L, 0, 0),
+            insn(PUTI, SR_G, 0, 32),
+            halt(),
+        ]),
+        pc=0x30,
+        regs={R32: 0, R255: 0xc4},
+        exit_status=0xc4,
+    ),
+    MMIXTest(
         "local-global-registers",
         b"".join(
             [

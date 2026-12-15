@@ -148,11 +148,54 @@ static void gen_goto_tb(DisasContext *ctx, unsigned tb_slot_idx, vaddr dest)
     }
 }
 
+static TCGv_i64 gen_load_sreg(unsigned reg)
+{
+    TCGv_i64 val = tcg_temp_new_i64();
+
+    tcg_gen_ld_i64(val, tcg_env, offsetof(CPUMMIXState, sregs[reg]));
+    return val;
+}
+
+static TCGv_ptr gen_local_reg_base(unsigned reg)
+{
+    TCGv_i64 index = gen_load_sreg(MMIX_SREG_RO);
+    TCGv_i64 mask = tcg_temp_new_i64();
+    TCGv_ptr base = tcg_temp_new_ptr();
+
+    tcg_gen_ld32u_i64(mask, tcg_env, offsetof(CPUMMIXState, lring_mask));
+    tcg_gen_shri_i64(index, index, 3);
+    tcg_gen_addi_i64(index, index, reg);
+    tcg_gen_and_i64(index, index, mask);
+    tcg_gen_shli_i64(index, index, 3);
+    tcg_gen_trunc_i64_ptr(base, index);
+    tcg_gen_add_ptr(base, tcg_env, base);
+    return base;
+}
+
 static TCGv_i64 gen_load_reg(unsigned reg)
 {
     TCGv_i64 val = tcg_temp_new_i64();
 
-    gen_helper_mmix_read_reg(val, tcg_env, tcg_constant_i32(reg));
+    /* rG is in [32, 255]: low registers are never global, $255 always is. */
+    if (reg < MMIX_GLOBAL_REG_MIN) {
+        tcg_gen_ld_i64(val, gen_local_reg_base(reg),
+                       offsetof(CPUMMIXState, local_regs));
+        tcg_gen_movcond_i64(TCG_COND_GTU, val, gen_load_sreg(MMIX_SREG_RL),
+                            tcg_constant_i64(reg), val, tcg_constant_i64(0));
+    } else if (reg == MMIX_REGS - 1) {
+        tcg_gen_ld_i64(val, tcg_env, offsetof(CPUMMIXState, regs[reg]));
+    } else {
+        TCGLabel *local = gen_new_label();
+        TCGLabel *done = gen_new_label();
+
+        tcg_gen_brcondi_i64(TCG_COND_GTU, gen_load_sreg(MMIX_SREG_RG),
+                            reg, local);
+        tcg_gen_ld_i64(val, tcg_env, offsetof(CPUMMIXState, regs[reg]));
+        tcg_gen_br(done);
+        gen_set_label(local);
+        gen_helper_mmix_read_reg(val, tcg_env, tcg_constant_i32(reg));
+        gen_set_label(done);
+    }
     return val;
 }
 
@@ -185,7 +228,28 @@ static TCGv_i64 gen_load_replay_z(DisasContext *ctx, const arg_xyz *a,
 
 static void gen_store_reg(unsigned reg, TCGv_i64 val)
 {
+    TCGLabel *slow, *done;
+
+    if (reg == MMIX_REGS - 1) {
+        tcg_gen_st_i64(val, tcg_env, offsetof(CPUMMIXState, regs[reg]));
+        return;
+    }
+    slow = gen_new_label();
+    done = gen_new_label();
+    if (reg < MMIX_GLOBAL_REG_MIN) {
+        tcg_gen_brcondi_i64(TCG_COND_LEU, gen_load_sreg(MMIX_SREG_RL),
+                            reg, slow);
+        tcg_gen_st_i64(val, gen_local_reg_base(reg),
+                       offsetof(CPUMMIXState, local_regs));
+    } else {
+        tcg_gen_brcondi_i64(TCG_COND_GTU, gen_load_sreg(MMIX_SREG_RG),
+                            reg, slow);
+        tcg_gen_st_i64(val, tcg_env, offsetof(CPUMMIXState, regs[reg]));
+    }
+    tcg_gen_br(done);
+    gen_set_label(slow);
     gen_helper_mmix_write_reg(tcg_env, tcg_constant_i32(reg), val);
+    gen_set_label(done);
 }
 
 static void gen_effective_address(TCGv_i64 addr, const arg_xyz *a,
