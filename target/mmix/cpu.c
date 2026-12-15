@@ -104,6 +104,15 @@ static TCGTBCPUState mmix_get_tb_cpu_state(CPUState *cs)
 {
     CPUMMIXState *env = cpu_env(cs);
     uint64_t cs_base = 0;
+    uint32_t flags = env->pc & MMIX_TB_PC_LOW_MASK;
+
+    /* With writable rC, a spill can request an interrupt within the TB. */
+    if (env->stack_overflow_pending ||
+        (env->sregs[MMIX_SREG_RC] & MMIX_PTE_PW) ||
+        (env_archcpu(env)->security_checks &&
+         mmix_instruction_security_cause(env->pc, env->sregs[MMIX_SREG_RK]))) {
+        flags |= MMIX_TB_CHECK_SECURITY;
+    }
 
     if (env->insn_replay.active) {
         cs_base = MMIX_TB_REPLAY_FLAG | env->insn_replay.insn;
@@ -118,7 +127,7 @@ static TCGTBCPUState mmix_get_tb_cpu_state(CPUState *cs)
     return (TCGTBCPUState){
         /* Cache and invalidate the fetched tetra, not its logical PC. */
         .pc = env->pc & ~3ULL,
-        .flags = env->pc & MMIX_TB_PC_LOW_MASK,
+        .flags = flags,
         .cs_base = cs_base,
     };
 }

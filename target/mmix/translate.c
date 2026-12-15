@@ -136,7 +136,9 @@ static void gen_goto_tb(DisasContext *ctx, unsigned tb_slot_idx, vaddr dest)
             tcg_env, tcg_constant_i32(ctx->insn), tcg_constant_i64(dest));
     }
     gen_complete_instruction(ctx, tcg_constant_i64(dest));
-    if (!ctx->replay && translator_use_goto_tb(&ctx->base, dest)) {
+    /* A security check can change rK or consume a deferred spill request. */
+    if (!ctx->replay && !(ctx->base.tb->flags & MMIX_TB_CHECK_SECURITY) &&
+        translator_use_goto_tb(&ctx->base, dest)) {
         tcg_gen_goto_tb(tb_slot_idx);
         tcg_gen_movi_i64(cpu_pc, dest);
         tcg_gen_movi_i64(cpu_npc, dest + 4);
@@ -1134,7 +1136,8 @@ static bool gen_put(DisasContext *ctx, arg_xyz *a, bool immediate)
     gen_helper_mmix_put_sreg(tcg_env, tcg_constant_i32(ctx->insn),
                              tcg_constant_i32(a->x),
                              gen_load_z(a, immediate));
-    if (a->x == MMIX_SREG_RK || a->x == MMIX_SREG_RV) {
+    if (a->x == MMIX_SREG_RK || a->x == MMIX_SREG_RV ||
+        a->x == MMIX_SREG_RC) {
         ctx->base.is_jmp = DISAS_TOO_MANY;
     }
     return true;
@@ -1554,9 +1557,13 @@ static void mmix_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
 
     tcg_gen_movi_i64(cpu_pc, pc);
     tcg_gen_movi_i64(cpu_npc, mmix_next_pc(ctx));
-    ctx->security_cause = tcg_temp_new_i64();
-    gen_helper_mmix_check_instruction_security(ctx->security_cause, tcg_env,
-                                               tcg_constant_i32(insn));
+    if (ctx->base.tb->flags & MMIX_TB_CHECK_SECURITY) {
+        ctx->security_cause = tcg_temp_new_i64();
+        gen_helper_mmix_check_instruction_security(ctx->security_cause, tcg_env,
+                                                   tcg_constant_i32(insn));
+    } else {
+        ctx->security_cause = tcg_constant_i64(0);
+    }
     if (!decode(ctx, insn)) {
         arg_xyz a = {
             .y = extract32(insn, 8, 8),

@@ -426,7 +426,7 @@ uint64_t helper_mmix_check_instruction_security(CPUMMIXState *env,
 {
     CPUState *cs = env_cpu(env);
     uint8_t opcode = insn >> 24;
-    uint64_t cause = 0;
+    uint64_t cause;
 
     if (env->stack_overflow_pending) {
         /* The spilling instruction has reached a safe interruption point. */
@@ -444,19 +444,13 @@ uint64_t helper_mmix_check_instruction_security(CPUMMIXState *env,
     if (!env_archcpu(env)->security_checks) {
         return 0;
     }
-    if (mmix_cpu_in_privileged_location(env)) {
-        if (env->sregs[MMIX_SREG_RK] & MMIX_RQ_PROGRAM_P) {
-            cause = MMIX_RQ_PROGRAM_P;
-        }
-    } else if ((env->sregs[MMIX_SREG_RK] & MMIX_RQ_PROGRAM_MASK) !=
-               MMIX_RQ_PROGRAM_MASK) {
-        cause = MMIX_RQ_PROGRAM_S;
-        env->sregs[MMIX_SREG_RK] |= MMIX_RQ_PROGRAM_S;
-    }
+    cause = mmix_instruction_security_cause(env->pc, env->sregs[MMIX_SREG_RK]);
     if (cause == 0) {
         return 0;
     }
-
+    if (cause == MMIX_RQ_PROGRAM_S) {
+        env->sregs[MMIX_SREG_RK] |= MMIX_RQ_PROGRAM_S;
+    }
     mmix_cpu_set_rq_bits(env, cause);
 
     /* MMIXware permits these instructions to establish or leave a context. */

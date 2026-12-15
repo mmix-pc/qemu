@@ -119,6 +119,7 @@ enum {
 #define MMIX_SWYM_INSN 0xfd000000U
 #define MMIX_RESUME_OPCODE 0xf9U
 #define MMIX_TB_PC_LOW_MASK 3U
+#define MMIX_TB_CHECK_SECURITY (1U << 2)
 #define MMIX_TB_REPLAY_FLAG (1ULL << 63)
 #define MMIX_TB_REPLAY_SUBSTITUTE_FLAG (1ULL << 62)
 #define MMIX_TB_REPLAY_MASKED_MEMORY_FLAG (1ULL << 61)
@@ -349,6 +350,16 @@ bool mmix_cpu_debug_write_registers(CPUMMIXState *env,
                                     const uint64_t *regs,
                                     const uint64_t *sregs, uint64_t pc);
 void mmix_cpu_put_rl(CPUMMIXState *env, uint64_t val);
+static inline uint64_t mmix_instruction_security_cause(uint64_t pc,
+                                                       uint64_t rk)
+{
+    if ((int64_t)pc < 0) {
+        return rk & MMIX_RQ_PROGRAM_P;
+    }
+    return (rk & MMIX_RQ_PROGRAM_MASK) == MMIX_RQ_PROGRAM_MASK ?
+           0 : MMIX_RQ_PROGRAM_S;
+}
+
 bool mmix_cpu_kernel_operations_enabled(CPUMMIXState *env);
 bool mmix_cpu_in_privileged_location(CPUMMIXState *env);
 bool mmix_cpu_interrupt_enabled(CPUMMIXState *env);
