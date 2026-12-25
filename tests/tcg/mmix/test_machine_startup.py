@@ -391,11 +391,13 @@ def firmware_disk(workdir):
 
 
 @pytest.mark.boot_integration
-def test_firmware_disk_handoff(qemu, workdir, firmware_disk):
+@pytest.mark.parametrize("delay_ms", [0, 100])
+def test_firmware_disk_handoff(qemu, workdir, firmware_disk, delay_ms):
     disk, loaded = firmware_disk
     run_firmware_handoff_test(qemu, workdir, MMIX_VIRT_FIRMWARE, None,
                               cpu_count=2, memory="128M", disk=disk,
-                              loaded_kernel=loaded, production=True, reboot=True)
+                              loaded_kernel=loaded, production=True,
+                              reboot=True, disk_delay_ms=delay_ms)
 
 
 @pytest.mark.boot_integration

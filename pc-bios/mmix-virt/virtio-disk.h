@@ -19,7 +19,8 @@ typedef struct FirmwareDescriptor {
 /* Keep this workspace in RAM until device reset completes. */
 typedef struct FirmwareBlock {
     FirmwareDescriptor desc[MMIX_DISK_QUEUE_SIZE] __attribute__((aligned(16)));
-    struct {
+    /* The device samples the interrupt flag while the request is active. */
+    volatile struct {
         uint16_t flags, idx, ring[MMIX_DISK_QUEUE_SIZE];
     } avail;
     volatile struct {
@@ -46,6 +47,10 @@ bool firmware_block_open(FirmwareBlock *blk, uint64_t base, FirmwareDisk *disk,
 bool firmware_block_reset(FirmwareBlock *blk);
 
 #ifdef MMIX_FIRMWARE_TEST
+uint64_t firmware_wait_read64(uint64_t addr);
+void firmware_wait_write64(uint64_t addr, uint64_t value);
+void firmware_wait_sleep(void);
+void firmware_wait_clear_rq(void);
 void firmware_virtio_write32(uint64_t addr, uint32_t value);
 #endif
 #endif

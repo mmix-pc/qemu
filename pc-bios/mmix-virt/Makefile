@@ -25,9 +25,9 @@ FAT_TEST = $(BUILD_DIR)/test-fat32
 
 COMMON_FLAGS = --target=mmix-unknown-elf -ffreestanding -fno-builtin \
 	-fno-stack-protector -fno-pic
-CFLAGS = $(COMMON_FLAGS) -O2 -Wall -Wextra -Werror
+CFLAGS = $(COMMON_FLAGS) -I../.. -O2 -Wall -Wextra -Werror
 ASFLAGS = $(COMMON_FLAGS)
-HOST_CFLAGS = -std=c11 -O2 -Wall -Wextra -Werror -DMMIX_FIRMWARE_TEST -I.
+HOST_CFLAGS = -std=c11 -O2 -Wall -Wextra -Werror -DMMIX_FIRMWARE_TEST -I. -I../..
 
 .PHONY: all check check-block-guest clean update
 
@@ -45,7 +45,7 @@ $(BUILD_DIR)/%.o: %.c firmware.h | $(BUILD_DIR)
 $(ELF): $(OBJECTS) mmix-virt.ld
 	$(LD_LLD) -nostdlib -static -T mmix-virt.ld -Map=$(BUILD_DIR)/mmix-virt.map -o $@ $(OBJECTS)
 
-$(BUILD_DIR)/virtio-disk.o: virtio-disk.h watchdog.h disk.h
+$(BUILD_DIR)/virtio-disk.o: ../../hw/mmix/virt.h virtio-disk.h watchdog.h disk.h
 $(BUILD_DIR)/test-virtio-guest.o: tests/test-virtio-guest.c firmware.h virtio-disk.h watchdog.h disk.h | $(BUILD_DIR)
 	$(CLANG) $(CFLAGS) -I. -c -o $@ $<
 $(BUILD_DIR)/gpt.o: gpt.h disk.h
@@ -73,7 +73,7 @@ $(ELF_TEST): tests/test-elf.c elf.c fat32.c firmware.h fat32.h disk.h | $(BUILD_
 $(DISK_TEST): tests/test-disk.c disk.h firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $<
 
-$(BLOCK_TEST): tests/test-virtio-disk.c virtio-disk.c virtio-disk.h watchdog.h disk.h firmware.h | $(BUILD_DIR)
+$(BLOCK_TEST): ../../hw/mmix/virt.h tests/test-virtio-disk.c virtio-disk.c virtio-disk.h watchdog.h disk.h firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
 $(GPT_TEST): tests/test-gpt.c gpt.c gpt.h disk.h firmware.h | $(BUILD_DIR)

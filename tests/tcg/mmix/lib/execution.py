@@ -1008,7 +1008,7 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
                               command_line=None, loaded_kernel=None,
                               production=False, snapshot=False, disk=None,
                               disk_format="raw", marker=b"MMIX firmware handoff\n",
-                              reboot=False):
+                              reboot=False, disk_delay_ms=0):
     fdt_address = 0x00100000
     kernel_address = 0x00200000
     record_address = 0x00300000
@@ -1040,6 +1040,8 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
     ]
     if disk is None:
         args.extend(("-kernel", str(kernel)))
+    elif disk_delay_ms:
+        args.extend(delayed_firmware_disk(disk, disk_delay_ms, disk_format))
     else:
         args.extend(("-drive", f"if=none,id=d,file={disk},format={disk_format},readonly=on",
                      "-device", "virtio-blk-device,drive=d,bootindex=1"))
@@ -1104,6 +1106,19 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
             time.sleep(0.01)
         _qmp_command(process, "stop")
 
+        def check_disk_interrupts():
+            timer = 0x1000020010000
+            intc = 0x1000034000000
+            for addr in (timer, timer + 8, timer + 16, intc, intc + 256):
+                assert _qtest_readq(qtest, addr) == 0, hex(addr)
+            assert _qtest_read(qtest, 0x1000040000060, 4) == bytes(4)
+            pending = 0x1000030001000
+            assert _qtest_readq(qtest, pending) & (1 << 16) == 0
+            assert _qtest_readq(qtest, pending + 256) & 1 == 0
+            dump = _hmp_register_dump(process, 0)
+            assert _hmp_register_value(dump, "rK =0x") == 0
+            assert _hmp_register_value(dump, "rQ =0x") & 0x100 == 0
+
         def select_fw_cfg(selector):
             _qtest_command(qtest,
                            f"writew {0x0001000014000008:#x} {selector:#x}")
@@ -1139,6 +1154,7 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
             fdt = _qtest_read(qtest, fdt_address, fdt_size)
             expected_bootargs = (command_line or "").encode() + b"\0"
             if disk is not None:
+                check_disk_interrupts()
                 assert "opt/mmix/kernel" not in files
                 assert _fdt_property(fdt, "/chosen", "bootpath") == (
                     b"/soc/virtio_mmio@1000040000000\0"
@@ -1209,6 +1225,7 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
                 assert time.monotonic() < deadline, "disk reboot did not complete"
                 time.sleep(0.01)
             _qmp_command(process, "stop")
+            check_disk_interrupts()
             assert serial.read_bytes().count(marker) == 2
             assert _qtest_read(qtest, 0x1000040000070, 4) == bytes(4)
 

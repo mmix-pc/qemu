@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 #include "virtio-disk.h"
+#include "hw/mmix/virt.h"
 
 static FirmwareBlock blk;
 static uint32_t status, page, sector_size = 512;
@@ -14,6 +16,95 @@ static unsigned int samples;
 static enum { GOOD, SHORT, ERROR, TIMEOUT } completion;
 static bool finish_reset, unstable;
 static uint32_t generation, fault;
+
+/* Exercise a nonzero transport slot on CPU 0. */
+#define DISK_BASE (MMIX_VIRT_VIRTIO_MMIO_BASE + \
+                   3 * MMIX_VIRT_VIRTIO_MMIO_STRIDE)
+#define TIMER MMIX_VIRT_TIMER_CONTEXT_BASE
+#define INTC MMIX_VIRT_INTC_CONTEXT_BASE
+
+static uint64_t compare, control, timer_pending, timer_mask, disk_mask;
+static unsigned int sleeps, clears, isr;
+static bool race;
+
+static void complete_read(void)
+{
+    uint16_t idx;
+    uint32_t len;
+
+    memcpy(&idx, "\x01\x00", sizeof(idx));
+    /* Little-endian length includes the status byte on a full read. */
+    memcpy(&len, completion == SHORT ? "\x00\x02\x00\x00" :
+           "\x01\x02\x00\x00", sizeof(len));
+    blk.status = 0;
+    blk.used.ring[0].len = len;
+    blk.used.idx = idx;
+}
+
+uint64_t firmware_wait_read64(uint64_t addr)
+{
+    switch (addr) {
+    case TIMER:
+        return compare;
+    case TIMER + 8:
+        return control;
+    case TIMER + 16:
+        return timer_pending;
+    case INTC:
+        return timer_mask;
+    case INTC + 256:
+        return disk_mask;
+    default:
+        abort();
+    }
+}
+
+void firmware_wait_write64(uint64_t addr, uint64_t value)
+{
+    switch (addr) {
+    case TIMER:
+        compare = value;
+        break;
+    case TIMER + 8:
+        control = value;
+        break;
+    case TIMER + 16:
+        timer_pending &= ~value;
+        break;
+    case INTC:
+        timer_mask = value;
+        break;
+    case INTC + 256:
+        disk_mask = value;
+        if (value && race) {
+            complete_read();
+        }
+        break;
+    default:
+        abort();
+    }
+}
+
+void firmware_wait_sleep(void)
+{
+    assert(!blk.avail.flags);
+    assert(control == 3 && compare > now);
+    assert(timer_mask == (1 << 16) && disk_mask == (1 << 3));
+    if (++sleeps == 1) {
+        timer_pending = 1;
+    } else {
+        assert(sleeps == 2);
+        isr = 1;
+        complete_read();
+    }
+}
+
+void firmware_wait_clear_rq(void)
+{
+    assert(!timer_mask && !disk_mask && !compare && !control);
+    assert(!timer_pending && !isr && blk.avail.flags);
+    clears++;
+}
 
 uint64_t firmware_time_ns(void)
 {
@@ -28,7 +119,9 @@ uint64_t firmware_time_ns(void)
 
 uint32_t firmware_virtio_read32(uint64_t reg)
 {
-    switch (reg) {
+    switch (reg - blk.base) {
+    case 0x60:
+        return isr;
     case 0x10:
         return page ? 1 : 0x60;
     case 0x70:
@@ -48,20 +141,19 @@ uint32_t firmware_virtio_read32(uint64_t reg)
 
 void firmware_virtio_write32(uint64_t reg, uint32_t value)
 {
-    if (reg == 0x70) {
+    reg -= blk.base;
+    if (reg == 0x64) {
+        assert(value == isr);
+        isr &= ~value;
+    } else if (reg == 0x70) {
         status = value;
     } else if (reg == 0x14) {
         page = value;
     } else if (reg == 0x50 && fault) {
         status = fault;
     } else if (reg == 0x50 && completion != TIMEOUT) {
+        complete_read();
         blk.status = completion == ERROR;
-        blk.used.ring[0].len = completion == SHORT ? 512 : 513;
-        blk.used.idx = 1;
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-        blk.used.ring[0].len = __builtin_bswap32(blk.used.ring[0].len);
-        blk.used.idx = __builtin_bswap16(1);
-#endif
     }
 }
 
@@ -159,5 +251,30 @@ int main(void)
     assert(!firmware_block_reset(&blk));
     assert(samples > 1);
     assert(!strcmp(blk.error, "boot watchdog expired during block reset"));
+    sector_size = 512;
+    now = 0;
+    step = 1000;
+    stuck = false;
+    completion = TIMEOUT;
+    assert(firmware_block_open(&blk, DISK_BASE, &disk, &watchdog));
+    assert(firmware_disk_read(&disk, 0, buf));
+    assert(sleeps == 2 && clears == 2);
+    assert(firmware_block_reset(&blk));
+
+    race = true;
+    assert(firmware_block_open(&blk, DISK_BASE, &disk, &watchdog));
+    assert(firmware_disk_read(&disk, 0, buf));
+    assert(sleeps == 2 && clears == 3);
+    assert(firmware_block_reset(&blk));
+
+    /* An occupied timer must be left alone while polling continues. */
+    race = false;
+    control = 1;
+    step = UINT64_C(7500000000);
+    assert(firmware_block_open(&blk, DISK_BASE, &disk, &watchdog));
+    assert(!firmware_disk_read(&disk, 0, buf));
+    assert(!strcmp(blk.error, "boot watchdog expired during block read"));
+    assert(control == 1 && sleeps == 2 && clears == 3);
+    assert(firmware_block_reset(&blk));
     return 0;
 }
