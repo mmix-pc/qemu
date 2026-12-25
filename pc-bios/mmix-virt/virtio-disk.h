@@ -6,6 +6,7 @@
 #define MMIX_VIRTIO_DISK_H
 
 #include "disk.h"
+#include "watchdog.h"
 
 #define MMIX_DISK_QUEUE_SIZE 4
 
@@ -33,13 +34,15 @@ typedef struct FirmwareBlock {
     } request;
     uint8_t data[MMIX_DISK_SECTOR_SIZE];
     volatile uint8_t status;
+    FirmwareWatchdog *watchdog;
     uint64_t base;
     const char *error;
     uint64_t last_lba;
     bool active;
 } FirmwareBlock;
 
-bool firmware_block_open(FirmwareBlock *blk, uint64_t base, FirmwareDisk *disk);
+bool firmware_block_open(FirmwareBlock *blk, uint64_t base, FirmwareDisk *disk,
+                         FirmwareWatchdog *watchdog);
 bool firmware_block_reset(FirmwareBlock *blk);
 
 #ifdef MMIX_FIRMWARE_TEST

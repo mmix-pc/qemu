@@ -7,6 +7,7 @@
 void mmix_firmware_main(void)
 {
     FirmwareBootInputs in;
+    FirmwareWatchdog watchdog = { .progress = true };
     FirmwareBlock blk;
     FirmwareDisk disk;
     uint8_t data[512];
@@ -16,7 +17,7 @@ void mmix_firmware_main(void)
 
     if (firmware_discover_boot_inputs(&in, &error) &&
         (transport = firmware_select_boot_disk(&in, &error)) &&
-        firmware_block_open(&blk, transport->base, &disk) &&
+        firmware_block_open(&blk, transport->base, &disk, &watchdog) &&
         disk.sectors == 8) {
         for (unsigned int i = 0; i < 8; i++) {
             if (!firmware_disk_read(&disk, i, data) ||
@@ -25,7 +26,7 @@ void mmix_firmware_main(void)
             }
         }
         if (firmware_block_reset(&blk) &&
-            firmware_block_open(&blk, transport->base, &disk) &&
+            firmware_block_open(&blk, transport->base, &disk, &watchdog) &&
             firmware_disk_read(&disk, 7, data) && data[0] == 7 &&
             firmware_block_reset(&blk)) {
             message = "block probe passed\n";

@@ -952,6 +952,19 @@ def run_firmware_reset_and_snapshot_test(qemu, workdir, firmware):
                 path.unlink()
 
 
+def delayed_firmware_disk(disk, delay_ms, disk_format="raw"):
+    """Delay LBA 0 without injecting a read error."""
+    backend = {
+        "driver": "blkdebug", "node-name": "d", "read-only": True,
+        "image": {"driver": disk_format,
+                  "file": {"driver": "file", "filename": str(disk)}},
+        "inject-error": [{"event": "none", "iotype": "read", "sector": 0,
+                          "errno": 0, "delay-ns": delay_ms * 1_000_000}],
+    }
+    return ("-blockdev", json.dumps(backend),
+            "-device", "virtio-blk-device,drive=d,bootindex=1")
+
+
 def _read_boot_mbr_after_handoff(qtest):
     mmio = 0x1000040000000
     desc, avail, used, request, data, status = range(0x400000, 0x406000, 4096)

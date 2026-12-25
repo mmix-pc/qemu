@@ -45,11 +45,11 @@ $(BUILD_DIR)/%.o: %.c firmware.h | $(BUILD_DIR)
 $(ELF): $(OBJECTS) mmix-virt.ld
 	$(LD_LLD) -nostdlib -static -T mmix-virt.ld -Map=$(BUILD_DIR)/mmix-virt.map -o $@ $(OBJECTS)
 
-$(BUILD_DIR)/virtio-disk.o: virtio-disk.h disk.h
-$(BUILD_DIR)/test-virtio-guest.o: tests/test-virtio-guest.c firmware.h virtio-disk.h disk.h | $(BUILD_DIR)
+$(BUILD_DIR)/virtio-disk.o: virtio-disk.h watchdog.h disk.h
+$(BUILD_DIR)/test-virtio-guest.o: tests/test-virtio-guest.c firmware.h virtio-disk.h watchdog.h disk.h | $(BUILD_DIR)
 	$(CLANG) $(CFLAGS) -I. -c -o $@ $<
 $(BUILD_DIR)/gpt.o: gpt.h disk.h
-$(BUILD_DIR)/main.o: gpt.h fat32.h virtio-disk.h disk.h
+$(BUILD_DIR)/main.o: gpt.h fat32.h virtio-disk.h watchdog.h disk.h
 $(BUILD_DIR)/fat32.o: fat32.h disk.h
 
 $(BUILD_DIR)/test-virtio-guest.elf: $(filter-out $(BUILD_DIR)/main.o,$(OBJECTS)) $(BUILD_DIR)/test-virtio-guest.o mmix-virt.ld
@@ -73,7 +73,7 @@ $(ELF_TEST): tests/test-elf.c elf.c fat32.c firmware.h fat32.h disk.h | $(BUILD_
 $(DISK_TEST): tests/test-disk.c disk.h firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $<
 
-$(BLOCK_TEST): tests/test-virtio-disk.c virtio-disk.c virtio-disk.h disk.h firmware.h | $(BUILD_DIR)
+$(BLOCK_TEST): tests/test-virtio-disk.c virtio-disk.c virtio-disk.h watchdog.h disk.h firmware.h | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(filter %.c,$^)
 
 $(GPT_TEST): tests/test-gpt.c gpt.c gpt.h disk.h firmware.h | $(BUILD_DIR)

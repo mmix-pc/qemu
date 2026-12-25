@@ -13,6 +13,7 @@ import pytest
 
 from cases.common import ADDI, JMP, R0, R32, elf64_image, insn, jump
 from lib.execution import (
+    delayed_firmware_disk,
     run_firmware_entry_state_test,
     run_firmware_handoff_test,
     run_firmware_no_kernel_test,
@@ -180,9 +181,9 @@ def test_firmware_fixture_is_reproducible():
     )
 
 
-def _run_in_tree_firmware(qemu, *args):
+def _run_in_tree_firmware(qemu, *args, cpu_count=64):
     return subprocess.run(
-        [qemu, "-machine", "virt", "-smp", "64", "-bios",
+        [qemu, "-machine", "virt", "-smp", str(cpu_count), "-bios",
          MMIX_VIRT_FIRMWARE, "-display", "none", "-monitor", "none",
          "-serial", "stdio", "-no-reboot", *args],
         capture_output=True,
@@ -336,6 +337,18 @@ def test_in_tree_firmware_rejects_kernel_overlapping_shared_state(
     assert result.stdout.endswith(
         b"MMIX firmware: firmware shared state has no valid RAM range\n"
     )
+
+
+@pytest.mark.parametrize("delay_ms", [100, 1500])
+def test_firmware_delayed_disk_read(qemu, workdir, delay_ms):
+    # A zero sector reaches MBR validation only after a successful read.
+    disk = workdir / "firmware-delayed.raw"
+    disk.write_bytes(bytes(512 * 128))
+    result = _run_in_tree_firmware(
+        qemu, *delayed_firmware_disk(disk, delay_ms), cpu_count=4,
+    )
+    assert result.returncode == 0, result.stderr
+    assert b"missing or invalid protective MBR" in result.stdout
 
 
 def test_firmware_disk_does_not_fall_back(qemu, workdir):

@@ -17,7 +17,8 @@ enum {
     ACK = 1, DRIVER = 2, DRIVER_OK = 4, FEATURES_OK = 8,
     F_RO = 1 << 5, F_BLK_SIZE = 1 << 6,
     DESC_NEXT = 1, DESC_WRITE = 2,
-    POLL_LIMIT = 1000000,
+    NEEDS_RESET = 64, FAILED = 128,
+    POLLS_PER_SAMPLE = 1024,
 };
 
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
@@ -68,17 +69,41 @@ static bool fail(FirmwareBlock *b, const char *message)
     return false;
 }
 
+static bool device_ready(FirmwareBlock *b, uint32_t required)
+{
+    uint32_t status = rd(b, STATUS);
+
+    if (status & FAILED) {
+        return fail(b, "block device failed");
+    }
+    if (status & NEEDS_RESET) {
+        return fail(b, "block device needs reset");
+    }
+    if ((status & required) != required) {
+        return fail(b, "block device lost ready status");
+    }
+    return true;
+}
+
 bool firmware_block_reset(FirmwareBlock *b)
 {
+    unsigned int polls = 0;
+    bool expired = false;
+
     b->active = false;
     wr(b, STATUS, 0);
-    for (unsigned int i = 0; i < POLL_LIMIT; i++) {
-        if (!rd(b, STATUS)) {
-            barrier();
-            return true;
+    while (rd(b, STATUS)) {
+        if (expired) {
+            return fail(b, "boot watchdog expired during block reset");
+        }
+        if (++polls == POLLS_PER_SAMPLE) {
+            polls = 0;
+            expired = firmware_watchdog_expired(b->watchdog);
         }
     }
-    return fail(b, "block reset timeout");
+    barrier();
+    firmware_watchdog_progress(b->watchdog);
+    return true;
 }
 
 static void queue_address(FirmwareBlock *b, unsigned int reg,
@@ -96,6 +121,8 @@ static bool read_sector(void *opaque, uint64_t lba, uint8_t *out)
     uint16_t idx = le16(b->avail.idx);
     unsigned int slot = idx % MMIX_DISK_QUEUE_SIZE;
     uint16_t next = idx + 1;
+    unsigned int polls = 0;
+    bool expired = false;
 
     if (!b->active) {
         return false;
@@ -108,13 +135,27 @@ static bool read_sector(void *opaque, uint64_t lba, uint8_t *out)
     b->avail.idx = le16(next);
     barrier();
     wr(b, NOTIFY, 0);
-    for (unsigned int i = 0; i < POLL_LIMIT; i++) {
+    for (;;) {
         uint16_t used = le16(b->used.idx);
 
         if (used == idx) {
+            if (expired) {
+                return fail(b, "boot watchdog expired during block read");
+            }
+            if (++polls == POLLS_PER_SAMPLE) {
+                polls = 0;
+                if (!device_ready(b, DRIVER_OK)) {
+                    return false;
+                }
+                /* Recheck the queue after the last timer MMIO access. */
+                expired = firmware_watchdog_expired(b->watchdog);
+            }
             continue;
         }
         barrier();
+        if (!device_ready(b, DRIVER_OK)) {
+            return false;
+        }
         if (used != next || b->used.ring[slot].id != 0) {
             return fail(b, "invalid block completion");
         }
@@ -127,22 +168,25 @@ static bool read_sector(void *opaque, uint64_t lba, uint8_t *out)
         for (unsigned int j = 0; j < sizeof(b->data); j++) {
             out[j] = b->data[j];
         }
+        firmware_watchdog_progress(b->watchdog);
         return true;
     }
-    return fail(b, "block read timeout");
 }
 
-bool firmware_block_open(FirmwareBlock *b, uint64_t base, FirmwareDisk *disk)
+bool firmware_block_open(FirmwareBlock *b, uint64_t base, FirmwareDisk *disk,
+                         FirmwareWatchdog *watchdog)
 {
     uint32_t features, gen, size;
     uint64_t sectors;
 
     b->base = base;
+    b->watchdog = watchdog;
     if (!firmware_block_reset(b)) {
         return false;
     }
     memset(b, 0, sizeof(*b));
     b->base = base;
+    b->watchdog = watchdog;
     wr(b, STATUS, ACK);
     wr(b, STATUS, ACK | DRIVER);
     wr(b, DEVICE_SEL, 1);
@@ -159,16 +203,19 @@ bool firmware_block_open(FirmwareBlock *b, uint64_t base, FirmwareDisk *disk)
     if (!(rd(b, STATUS) & FEATURES_OK)) {
         return fail(b, "block features rejected");
     }
-    for (unsigned int i = 0; ; i++) {
-        if (i == POLL_LIMIT) {
-            return fail(b, "unstable block configuration");
-        }
+    for (;;) {
         gen = rd(b, GENERATION);
         sectors = rd(b, CAPACITY);
         sectors |= (uint64_t)rd(b, CAPACITY + 4) << 32;
         size = features & F_BLK_SIZE ? rd(b, BLOCK_SIZE) : 512;
         if (gen == rd(b, GENERATION)) {
             break;
+        }
+        if (!device_ready(b, FEATURES_OK)) {
+            return false;
+        }
+        if (firmware_watchdog_expired(watchdog)) {
+            return fail(b, "boot watchdog expired during block configuration");
         }
     }
     if (!sectors || size != MMIX_DISK_SECTOR_SIZE) {
@@ -197,6 +244,10 @@ bool firmware_block_open(FirmwareBlock *b, uint64_t base, FirmwareDisk *disk)
     barrier();
     wr(b, QUEUE_READY, 1);
     wr(b, STATUS, ACK | DRIVER | FEATURES_OK | DRIVER_OK);
+    if (!device_ready(b, DRIVER_OK)) {
+        return false;
+    }
+    firmware_watchdog_progress(watchdog);
     b->active = true;
     *disk = (FirmwareDisk) { read_sector, b, 0, sectors };
     return true;

@@ -92,6 +92,7 @@ static void report_esp(const FirmwareESP *esp)
 
 static void boot_disk(FirmwareBootInputs *inputs, const char **error)
 {
+    FirmwareWatchdog watchdog = { .progress = true };
     FirmwareBlock blk;
     FirmwareDisk disk;
     FirmwareESP esp;
@@ -106,7 +107,7 @@ static void boot_disk(FirmwareBootInputs *inputs, const char **error)
     uart_puts("MMIX firmware: boot disk ");
     uart_puts(inputs->bootpath);
     uart_putc('\n');
-    if (!firmware_block_open(&blk, transport->base, &disk)) {
+    if (!firmware_block_open(&blk, transport->base, &disk, &watchdog)) {
         *error = blk.error;
         return;
     }
@@ -143,7 +144,9 @@ failed:
     }
     /* Do not return DMA workspace to the stack while a request is live. */
     if (!firmware_block_reset(&blk)) {
-        uart_puts("MMIX firmware: block reset timeout\n");
+        uart_puts("MMIX firmware: ");
+        uart_puts(blk.error);
+        uart_putc('\n');
         firmware_panic();
     }
 }
