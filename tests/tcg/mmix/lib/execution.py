@@ -23,6 +23,7 @@ from lib.asserts import (
     assert_regs,
     assert_serial_output,
 )
+from lib.mmix_asm import SYNC, insn
 from lib.mmo import MMIX_MMO_ESCAPE, MMIX_MMO_LOP_PRE, mmo_hosted_text_image
 from lib.qemu import (
     QEMU_SEMIHOSTING_ARGS,
@@ -1003,6 +1004,42 @@ def _read_boot_mbr_after_handoff(qtest):
     assert _qtest_read(qtest, data + 510, 2) == b"\x55\xaa"
 
 
+def _restore_parked_secondary(process, qtest, release_address):
+    # SYNC 4 records the continuation PC before halting. Locate it in
+    # the actual firmware so unrelated changes to its layout are harmless.
+    deadline = time.monotonic() + 5
+    while True:
+        dump = _hmp_register_dump(process, 1)
+        pc = _hmp_register_value(dump, "pc=0x")
+        if 0x8001000000000004 <= pc < 0x8001000004000000:
+            prev = (pc - 4) & ((1 << 63) - 1)
+            if _qtest_read(qtest, prev, 4) == insn(SYNC, 0, 0, 4):
+                break
+        assert time.monotonic() < deadline, "secondary did not park"
+    _qmp_command(process, "stop")
+    assert _qtest_readq(qtest, release_address) == 0
+    assert _hmp_register_value(_hmp_register_dump(process, 1), "pc=0x") == pc
+    for action in ("savevm", "loadvm"):
+        result = _qmp_command(
+            process, "human-monitor-command",
+            {"command-line": f"{action} firmware-parked"},
+        )
+        assert not result, result
+        if action == "savevm":
+            _qmp_command(process, "system_reset")
+    assert _hmp_register_value(_hmp_register_dump(process, 1), "pc=0x") == pc
+    assert _qtest_readq(qtest, release_address) == 0
+    _qmp_command(process, "cont")
+
+
+def _check_firmware_ipis(process, qtest, cpu_count):
+    for cpu in range(cpu_count):
+        assert _qtest_readq(qtest, 0x1000024010000 + (cpu << 16)) == 0
+        dump = _hmp_register_dump(process, cpu)
+        assert _hmp_register_value(dump, "rQ =0x") & (1 << 9) == 0
+        assert _hmp_register_value(dump, "rK =0x") == 0
+
+
 def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
                               cpu_count, memory, initrd=False,
                               command_line=None, loaded_kernel=None,
@@ -1083,6 +1120,8 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
             raise AssertionError(f"invalid QMP greeting: {greeting}")
         _qmp_command(process, "qmp_capabilities")
         _qmp_command(process, "cont")
+        if production and snapshot and cpu_count > 1:
+            _restore_parked_secondary(process, qtest, release_address)
 
         deadline = time.monotonic() + 10
         while (_qtest_readq(qtest, success_address) != success_value or
@@ -1146,6 +1185,7 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
         fdt = read_fw_cfg(fdt_size)
 
         if production:
+            _check_firmware_ipis(process, qtest, cpu_count)
             assert _qtest_readq(qtest, release_address) == 2
             fdt_address = _qtest_readq(qtest, release_address + 16)
             fdt_size = struct.unpack(
@@ -1225,6 +1265,7 @@ def run_firmware_handoff_test(qemu, workdir, firmware, kernel, *,
                 assert time.monotonic() < deadline, "disk reboot did not complete"
                 time.sleep(0.01)
             _qmp_command(process, "stop")
+            _check_firmware_ipis(process, qtest, cpu_count)
             check_disk_interrupts()
             assert serial.read_bytes().count(marker) == 2
             assert _qtest_read(qtest, 0x1000040000070, 4) == bytes(4)

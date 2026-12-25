@@ -45,6 +45,7 @@ $(BUILD_DIR)/%.o: %.c firmware.h | $(BUILD_DIR)
 $(ELF): $(OBJECTS) mmix-virt.ld
 	$(LD_LLD) -nostdlib -static -T mmix-virt.ld -Map=$(BUILD_DIR)/mmix-virt.map -o $@ $(OBJECTS)
 
+$(BUILD_DIR)/boot.o: ../../hw/mmix/virt.h
 $(BUILD_DIR)/virtio-disk.o: ../../hw/mmix/virt.h virtio-disk.h watchdog.h disk.h
 $(BUILD_DIR)/test-virtio-guest.o: tests/test-virtio-guest.c firmware.h virtio-disk.h watchdog.h disk.h | $(BUILD_DIR)
 	$(CLANG) $(CFLAGS) -I. -c -o $@ $<

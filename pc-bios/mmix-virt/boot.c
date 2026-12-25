@@ -5,6 +5,7 @@
  */
 
 #include "firmware.h"
+#include "hw/mmix/virt.h"
 
 #define FDT_HEADER_SIZE 40
 #define FDT_PROP 3
@@ -441,12 +442,22 @@ void firmware_release_cpus(const FirmwareBootInputs *inputs,
 
     __asm__ volatile("SYNC 1" : : : "memory");
     write_shared64(SHARED_PHASE_OFFSET, SHARED_PHASE_READY);
+    if (inputs->cpu_count > 1) {
+        /* Read ACTIVE_TARGETS and write SEND as big-endian MMIO octas. */
+        volatile uint64_t *ipi = (void *)MMIX_DIRECT_ALIAS(MMIX_VIRT_IPI_BASE);
+        uint64_t targets = ipi[0] & ~UINT64_C(1);
+
+        /* Publish READY before waking every secondary, including CPU 63. */
+        __asm__ volatile("SYNC 0" : : : "memory");
+        ipi[1] = targets;
+    }
     for (cpu = 1; cpu < inputs->cpu_count; cpu++) {
         while (firmware_physical_read8(plan->shared.base +
                                        SHARED_READY_OFFSET + cpu) == 0) {
         }
     }
-    __asm__ volatile("SYNC 1" : : : "memory");
+    /* All secondaries have consumed the IPI before anyone can leave. */
+    __asm__ volatile("SYNC 0" : : : "memory");
     write_shared64(SHARED_PHASE_OFFSET, SHARED_PHASE_GO);
     firmware_enter_kernel(0, plan->fdt.base, plan->entry);
 }
