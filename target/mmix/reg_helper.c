@@ -49,11 +49,17 @@ static bool mmix_cpu_stack_access_begin(CPUMMIXState *env,
 static void mmix_cpu_stack_access_commit(CPUMMIXState *env,
                                          MMIXStackAccessState *access)
 {
-    if (access == &env->stack_access) {
+    /*
+     * Only this vCPU pushes onto its restart stack. Another vCPU can
+     * remove a record, leaving a stale true hint until the next commit.
+     * Inspect the shared array only while holding the restart lock.
+     */
+    if (access == &env->stack_access && unlikely(env->trap_restart_possible)) {
         GArray *stack = env_archcpu(env)->trap_restart_stack;
         unsigned int i;
 
         mmix_trap_restart_lock();
+        env->trap_restart_possible = stack->len != 0;
         for (i = 0; i < stack->len; i++) {
             MMIXTrapRestartState *restart =
                 &g_array_index(stack, MMIXTrapRestartState, i);

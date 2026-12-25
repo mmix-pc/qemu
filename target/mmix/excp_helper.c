@@ -140,6 +140,7 @@ static void mmix_trap_restart_push(CPUMMIXState *env,
     g_assert(mmix_trap_restart_sequence != UINT64_MAX);
     restart.sequence = ++mmix_trap_restart_sequence;
     g_array_append_val(cpu->trap_restart_stack, restart);
+    env->trap_restart_possible = true;
     mmix_trap_restart_unlock();
     env->trap_context_sequence = restart.sequence;
     memset(&env->stack_access, 0, sizeof(env->stack_access));

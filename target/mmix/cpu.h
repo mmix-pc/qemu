@@ -265,6 +265,8 @@ typedef struct CPUArchState {
     uint64_t trap_context_sequence;
     bool unsave_restart_active;
     bool stack_overflow_pending;
+    /* Owner-only hint, cleared on reset or after observing an empty stack. */
+    bool trap_restart_possible;
     uint32_t arithmetic_trip_event;
     /* Recomputed on retry; committed only after result writeback succeeds. */
     uint32_t arithmetic_events;
