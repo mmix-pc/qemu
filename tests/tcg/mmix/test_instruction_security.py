@@ -2,16 +2,20 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import pytest
+
 from cases.common import *
 from lib.execution import run_elf_test
 
 
-def test_cached_negative_instruction_after_put_rk(qemu, workdir):
+@pytest.mark.parametrize("rc", [0, 2])
+def test_cached_negative_instruction_after_put_rk(qemu, workdir, rc):
     negative = 1 << 63
     handler = negative | 0x3000
     target = negative | 0x2004
     operation = insn(ADDUI, R240, R240, 1)
     setup = [
+        insn(PUTI, SR_C, 0, rc),
         *set_octa(R230, handler), insn(PUT, SR_TT, 0, R230),
         *set_octa(R231, negative | 0x2000),
         wyde(SETL, R232, 0), wyde(SETL, R240, 0),
@@ -30,7 +34,7 @@ def test_cached_negative_instruction_after_put_rk(qemu, workdir):
     payload = program_with_regions((0x1000, setup), (0x2000, loop),
                                    (0x3000, observe))
     run_elf_test(qemu, workdir, MMIXELFTest(
-        "cached-negative-instruction-after-put-rk",
+        f"cached-negative-instruction-after-put-rk-{rc}",
         elf64_image(0, payload, entry=negative | 0x1000,
                     virtual_address=negative),
         pc=handler + (len(observe) - 1) * 4,

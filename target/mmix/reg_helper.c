@@ -419,23 +419,29 @@ void mmix_cpu_raise_dynamic_trap(CPUMMIXState *env, uint64_t causes,
     cpu_loop_exit(cs);
 }
 
+void helper_mmix_handle_stack_overflow(CPUMMIXState *env)
+{
+    CPUState *cs = env_cpu(env);
+
+    /* The spilling instruction has reached a safe interruption point. */
+    env->stack_overflow_pending = false;
+    mmix_cpu_set_rq_bits(env, MMIX_RQ_STACK_OVERFLOW);
+    mmix_cpu_update_interrupt(env);
+    /* A pending spill request must not interrupt a RESUME handoff. */
+    if (!env->insn_replay.active && mmix_cpu_interrupt_enabled(env)) {
+        cs->exception_index = EXCP_MMIX_INTERRUPT;
+        cpu_loop_exit(cs);
+    }
+}
+
 uint64_t helper_mmix_check_instruction_security(CPUMMIXState *env,
                                                 uint32_t insn)
 {
-    CPUState *cs = env_cpu(env);
     uint8_t opcode = insn >> 24;
     uint64_t cause;
 
     if (env->stack_overflow_pending) {
-        /* The spilling instruction has reached a safe interruption point. */
-        env->stack_overflow_pending = false;
-        mmix_cpu_set_rq_bits(env, MMIX_RQ_STACK_OVERFLOW);
-        mmix_cpu_update_interrupt(env);
-        /* A pending spill request must not interrupt a RESUME handoff. */
-        if (!env->insn_replay.active && mmix_cpu_interrupt_enabled(env)) {
-            cs->exception_index = EXCP_MMIX_INTERRUPT;
-            cpu_loop_exit(cs);
-        }
+        helper_mmix_handle_stack_overflow(env);
     }
 
     /* Enforce the program-bit security rule from mmix-doc section 37. */

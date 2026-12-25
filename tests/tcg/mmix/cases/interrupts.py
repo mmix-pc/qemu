@@ -691,7 +691,7 @@ RETAINED_ASN_SPILL_FAULT = spill_fault_resume_program(
     protect_before_push=True, nested_handler_stack=True, retained_asn=True)
 
 
-def continuation_page_spill_program(depth=10):
+def continuation_page_spill_program(*, masked=False, chained=False):
     sub_base = 0x200
     handler = 0x1000
     continuation_page = 0x12000
@@ -721,18 +721,21 @@ def continuation_page_spill_program(depth=10):
         insn(PUT, SR_C, R0, R245),
         wyde(SETL, R247, handler),
         insn(PUT, SR_TT, R0, R247),
-        *set_octa(R248, RQ_STACK_OVERFLOW),
+        *set_octa(R248, 0 if masked else RQ_STACK_OVERFLOW),
         insn(PUT, SR_K, R0, R248),
         *set_octa(R246, VM_RV_STACK),
         insn(PUT, SR_V, R0, R246),
-        wyde(SETL, R0, 0x55),
     ]
+    if masked:
+        main.append(insn(PUTI, SR_U, 0, 0))
+    main.append(wyde(SETL, R0, 0x55))
     main.append(branch(PUSHJ, R31,
                        (sub_base - len(b"".join(main))) // 4))
     main.append(halt())
     place(0, main)
 
     nested = []
+    depth = 6 if masked else 10
     for level in range(depth):
         nested.extend((
             insn(GET, R100 + level, R0, SR_J),
@@ -742,8 +745,23 @@ def continuation_page_spill_program(depth=10):
             insn(PUT, SR_J, R0, R100 + level),
             insn(POP, 1, 0, 0),
         ))
+    if masked:
+        # Growing rL spills into the continuation page. The following
+        # GET must see the request within the same translated block.
+        nested.extend((
+            insn(GET, R100 + depth, R0, SR_J),
+            wyde(SETL, R31, depth + 1),
+            insn(GET, R250, R0, SR_Q),
+            insn(GET, R251, R0, SR_U),
+            halt(),
+        ))
+        place(sub_base, nested)
+        exit_pc = sub_base + (len(nested) - 1) * 4
+        return bytes(image), exit_pc, continuation_page | 2
+
     nested.extend((wyde(SETL, R0, 1), insn(POP, 1, 0, 0)))
-    place(sub_base, nested)
+    # A self-call warms the direct link before PUSHJ itself spills.
+    place(sub_base, [branch(PUSHJ, R31, 0)] if chained else nested)
 
     place(handler, [
         insn(GET, R220, R0, SR_Q),
@@ -760,6 +778,8 @@ def continuation_page_spill_program(depth=10):
 
 
 CONTINUATION_PAGE_SPILL = continuation_page_spill_program()
+MASKED_PAGE_SPILL = continuation_page_spill_program(masked=True)
+CHAINED_PAGE_SPILL = continuation_page_spill_program(chained=True)
 
 
 def fill_fault_resume_program(depth=10):
@@ -1876,6 +1896,25 @@ INTERRUPT_TESTS = [
             R228: 32,
             R229: 0,
             R230: RQ_PROGRAM_W,
+        },
+    ),
+    MMIXTest(
+        "register-stack-masked-continuation-inline-retirement",
+        MASKED_PAGE_SPILL[0],
+        pc=MASKED_PAGE_SPILL[1],
+        # PUT rU, SETL, PUSHJ, six nested calls, GET, SETL, GET.
+        regs={R250: RQ_STACK_OVERFLOW, R251: 24},
+    ),
+    MMIXTest(
+        "register-stack-chained-continuation-overflow",
+        CHAINED_PAGE_SPILL[0],
+        pc=CHAINED_PAGE_SPILL[1],
+        regs={
+            R220: RQ_STACK_OVERFLOW,
+            R221: 0x200,
+            R222: INITIAL_STACK + 8,
+            R223: CHAINED_PAGE_SPILL[2],
+            R225: 0x55,
         },
     ),
     MMIXTest(

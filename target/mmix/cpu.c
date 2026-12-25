@@ -118,12 +118,13 @@ static TCGTBCPUState mmix_get_tb_cpu_state(CPUState *cs)
         flags |= MMIX_TB_RESTRICTED;
     }
 
-    /* With writable rC, a spill can request an interrupt within the TB. */
-    if (env->stack_overflow_pending ||
-        (env->sregs[MMIX_SREG_RC] & MMIX_PTE_PW) ||
-        (env_archcpu(env)->security_checks &&
-         mmix_instruction_security_cause(env->pc, env->sregs[MMIX_SREG_RK]))) {
+    if (env_archcpu(env)->security_checks &&
+        mmix_instruction_security_cause(env->pc, env->sregs[MMIX_SREG_RK])) {
         flags |= MMIX_TB_CHECK_SECURITY;
+    } else if (env->stack_overflow_pending ||
+               (env->sregs[MMIX_SREG_RC] & MMIX_PTE_PW)) {
+        /* A spill can request an interrupt without changing s/p or rI. */
+        flags |= MMIX_TB_CHECK_OVERFLOW;
     }
     /*
      * One TB retires at most CF_COUNT_MASK + 1 instructions. An initial

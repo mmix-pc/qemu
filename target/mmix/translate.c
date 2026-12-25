@@ -1591,6 +1591,17 @@ static void mmix_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
         gen_helper_mmix_check_instruction_security(ctx->security_cause, tcg_env,
                                                    tcg_constant_i32(insn));
     } else {
+        if (dcbase->tb->flags & MMIX_TB_CHECK_OVERFLOW) {
+            TCGv_i32 pending = tcg_temp_new_i32();
+            TCGLabel *skip = gen_new_label();
+
+            /* Test after publishing PC/NPC, including at chained TB entry. */
+            tcg_gen_ld8u_i32(pending, tcg_env,
+                             offsetof(CPUMMIXState, stack_overflow_pending));
+            tcg_gen_brcondi_i32(TCG_COND_EQ, pending, 0, skip);
+            gen_helper_mmix_handle_stack_overflow(tcg_env);
+            gen_set_label(skip);
+        }
         ctx->security_cause = tcg_constant_i64(0);
     }
     if (!decode(ctx, insn)) {

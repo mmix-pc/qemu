@@ -2395,7 +2395,7 @@ def recoverable_store_test(name, instruction, address, source, expected,
     )
 
 
-def interval_counter_replay_test():
+def interval_counter_replay_test(name, setup, remaining):
     instruction = insn(LDOU, R111, R110, R0)
     program, fault_pc, exit_pc = recoverable_data_access_program(
         instruction,
@@ -2405,18 +2405,18 @@ def interval_counter_replay_test():
         [
             *set_octa(R110, REPLAY_DATA_VIRTUAL),
             *set_octa(R111, 0xdeadbeefcafebabe),
-            insn(PUTI, SR_I, 0, 100),
+            *setup,
         ],
         [insn(GET, R230, 0, SR_I), halt()],
     )
     return MMIXTest(
-        "interval-counter-replayed-load-counts-once",
+        name,
         program,
         pc=exit_pc,
         regs={
             R111: REPLAY_DATA_VALUE,
             R200: fault_pc + 4,
-            R230: 73,
+            R230: remaining,
         },
     )
 
@@ -2450,7 +2450,20 @@ def usage_counter_replay_test():
 
 
 RECOVERABLE_LOAD_REPLAY_TESTS = [
-    interval_counter_replay_test(),
+    interval_counter_replay_test(
+        "interval-counter-replayed-load-counts-once",
+        [insn(PUTI, SR_I, 0, 100)],
+        remaining=73,
+    ),
+    interval_counter_replay_test(
+        "writable-rc-replayed-load-counts-once",
+        [
+            wyde(SETL, R112, 1024),
+            insn(PUT, SR_I, 0, R112),
+            insn(PUTI, SR_C, 0, 2),
+        ],
+        remaining=1024 - 27 - 1,  # The extra PUT rC ends the setup TB.
+    ),
     usage_counter_replay_test(),
     recoverable_load_test(
         "resume-ropcode0-load-byte-missing-page",
@@ -5311,6 +5324,24 @@ ISA_TESTS = [
             R42: RQ_INTERVAL,
             R50: 0,
         },
+    ),
+    MMIXTest(
+        "writable-rc-chained-counter-expiry",
+        b"".join([
+            wyde(SETL, R1, 602),
+            wyde(SETL, R2, 300),
+            insn(PUTI, SR_U, 0, 0),
+            insn(PUT, SR_I, 0, R1),
+            insn(PUTI, SR_C, 0, 2),
+            insn(SUBUI, R2, R2, 1),
+            branch(BNZB, R2, 0xffff),
+            insn(GET, R40, 0, SR_I),
+            insn(GET, R41, 0, SR_U),
+            insn(GET, R42, 0, SR_Q),
+            halt(),
+        ]),
+        pc=0x28,
+        regs={R40: 0, R41: 604, R42: RQ_INTERVAL},
     ),
     MMIXTest(
         "interval-counter-expiry-in-chained-loop",
