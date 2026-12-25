@@ -37,6 +37,8 @@
 enum {
     MMIX_MMU_DATA_IDX,
     MMIX_MMU_INSN_IDX,
+    MMIX_MMU_RESTRICTED_DATA_IDX,
+    MMIX_MMU_RESTRICTED_INSN_IDX,
 };
 
 typedef enum MMIXTranslationCacheKind {
@@ -105,6 +107,11 @@ static TCGTBCPUState mmix_get_tb_cpu_state(CPUState *cs)
     CPUMMIXState *env = cpu_env(cs);
     uint64_t cs_base = 0;
     uint32_t flags = env->pc & MMIX_TB_PC_LOW_MASK;
+
+    /* Both instruction fetch and generated data accesses depend on rK.k. */
+    if (!mmix_cpu_kernel_operations_enabled(env)) {
+        flags |= MMIX_TB_RESTRICTED;
+    }
 
     /* With writable rC, a spill can request an interrupt within the TB. */
     if (env->stack_overflow_pending ||
@@ -247,6 +254,10 @@ static void mmix_cpu_set_ipi_gpio(void *opaque, int irq, int level)
 
 static int mmix_cpu_mmu_index(CPUState *cs, bool ifetch)
 {
+    if (!mmix_cpu_kernel_operations_enabled(cpu_env(cs))) {
+        return ifetch ? MMIX_MMU_RESTRICTED_INSN_IDX :
+                        MMIX_MMU_RESTRICTED_DATA_IDX;
+    }
     return ifetch ? MMIX_MMU_INSN_IDX : MMIX_MMU_DATA_IDX;
 }
 
@@ -399,7 +410,8 @@ void mmix_cpu_flush_replay_code_tlb(CPUMMIXState *env)
 {
     if (env->insn_replay.active) {
         tlb_flush_page_by_mmuidx(env_cpu(env), env->insn_replay.insn_pc,
-                                 1U << MMIX_MMU_INSN_IDX);
+                                 (1U << MMIX_MMU_INSN_IDX) |
+                                 (1U << MMIX_MMU_RESTRICTED_INSN_IDX));
     }
 }
 

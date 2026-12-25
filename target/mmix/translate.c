@@ -7,6 +7,7 @@
 #include "qemu/osdep.h"
 #include "cpu.h"
 #include "fp.h"
+#include "accel/tcg/cpu-mmu-index.h"
 #include "qemu/log.h"
 #include "tcg/tcg-op.h"
 #include "exec/helper-proto.h"
@@ -24,6 +25,7 @@ typedef struct DisasContext {
     CPUMMIXState *env;
     vaddr insn_pc;
     uint32_t insn;
+    int mem_idx;
     TCGv_i64 replay_y;
     TCGv_i64 replay_z;
     TCGv_i64 security_cause;
@@ -1219,7 +1221,7 @@ static bool gen_load_mem(DisasContext *ctx, arg_xyz *a, bool immediate,
         gen_helper_mmix_hosted_load(val, tcg_env, addr,
                                     tcg_constant_i32(memop));
     } else {
-        tcg_gen_qemu_ld_i64(val, addr, 0, memop);
+        tcg_gen_qemu_ld_i64(val, addr, ctx->mem_idx, memop);
     }
     gen_store_reg(a->x, val);
     return true;
@@ -1237,7 +1239,7 @@ static bool gen_ldht(DisasContext *ctx, arg_xyz *a, bool immediate)
         gen_helper_mmix_hosted_load(val, tcg_env, addr,
                                     tcg_constant_i32(MO_BEUL));
     } else {
-        tcg_gen_qemu_ld_i64(val, addr, 0, MO_BEUL);
+        tcg_gen_qemu_ld_i64(val, addr, ctx->mem_idx, MO_BEUL);
     }
     tcg_gen_shli_i64(val, val, 32);
     gen_store_reg(a->x, val);
@@ -1291,7 +1293,7 @@ static bool gen_ldsf(DisasContext *ctx, arg_xyz *a, bool immediate)
         gen_helper_mmix_hosted_load(val, tcg_env, addr,
                                     tcg_constant_i32(MO_BEUL));
     } else {
-        tcg_gen_qemu_ld_i64(val, addr, 0, MO_BEUL);
+        tcg_gen_qemu_ld_i64(val, addr, ctx->mem_idx, MO_BEUL);
     }
     gen_helper_mmix_ldsf(val, val);
     gen_store_reg(a->x, val);
@@ -1322,7 +1324,7 @@ static bool gen_cswap(DisasContext *ctx, arg_xyz *a, bool immediate)
         gen_helper_mmix_hosted_cmpxchg(old, tcg_env, addr, rp, new);
         ctx->base.is_jmp = DISAS_TOO_MANY;
     } else {
-        tcg_gen_atomic_cmpxchg_i64(old, addr, rp, new, 0, MO_BEUQ);
+        tcg_gen_atomic_cmpxchg_i64(old, addr, rp, new, ctx->mem_idx, MO_BEUQ);
     }
 
     tcg_gen_movcond_i64(TCG_COND_EQ, next_rp, old, rp, rp, old);
@@ -1357,7 +1359,7 @@ static bool gen_store_value(DisasContext *ctx, arg_xyz *a, bool immediate,
                                      tcg_constant_i32(memop));
         ctx->base.is_jmp = DISAS_TOO_MANY;
     } else {
-        tcg_gen_qemu_st_i64(val, addr, 0, memop);
+        tcg_gen_qemu_st_i64(val, addr, ctx->mem_idx, memop);
     }
     return true;
 }
@@ -1397,7 +1399,7 @@ static bool gen_store_signed(DisasContext *ctx, arg_xyz *a, bool immediate,
                                      tcg_constant_i32(memop));
         ctx->base.is_jmp = DISAS_TOO_MANY;
     } else {
-        tcg_gen_qemu_st_i64(value, aligned, 0, memop);
+        tcg_gen_qemu_st_i64(value, aligned, ctx->mem_idx, memop);
     }
     tcg_gen_sextract_i64(narrowed, value, 0, size * 8);
     tcg_gen_brcond_i64(TCG_COND_EQ, narrowed, value, done);
@@ -1422,7 +1424,7 @@ static bool gen_stht(DisasContext *ctx, arg_xyz *a, bool immediate)
                                      tcg_constant_i32(MO_BEUL));
         ctx->base.is_jmp = DISAS_TOO_MANY;
     } else {
-        tcg_gen_qemu_st_i64(val, addr, 0, MO_BEUL);
+        tcg_gen_qemu_st_i64(val, addr, ctx->mem_idx, MO_BEUL);
     }
     return true;
 }
@@ -1470,7 +1472,7 @@ static bool gen_stsf(DisasContext *ctx, arg_xyz *a, bool immediate)
                                      tcg_constant_i32(MO_BEUL));
         ctx->base.is_jmp = DISAS_TOO_MANY;
     } else {
-        tcg_gen_qemu_st_i64(val, addr, 0, MO_BEUL);
+        tcg_gen_qemu_st_i64(val, addr, ctx->mem_idx, MO_BEUL);
     }
     tcg_gen_ld_i32(events, tcg_env, offsetof(CPUMMIXState, arithmetic_events));
     gen_helper_mmix_store_arithmetic(tcg_env, address, val,
@@ -1524,6 +1526,7 @@ static void mmix_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     target_ulong page_insns;
 
     ctx->env = cpu_env(cs);
+    ctx->mem_idx = cpu_mmu_index(cs, false);
     ctx->inline_retire = dcbase->tb->flags & MMIX_TB_INLINE_RETIRE;
     ctx->hosted_memory = mmix_cpu_hosted_memory_enabled(ctx->env);
     ctx->replay = dcbase->tb->cs_base & MMIX_TB_REPLAY_FLAG;

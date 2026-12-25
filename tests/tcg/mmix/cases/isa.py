@@ -3562,6 +3562,56 @@ ISA_TESTS = [
         },
     ),
     MMIXTest(
+        "negative-address-load-same-pc-after-rk-switch",
+        program_with_handler(
+            [
+                wyde(SETL, R1, 0x80),
+                insn(PUT, SR_TT, 0, R1),
+                *set_octa(R3, 0x8000000000000300),
+                wyde(SETL, R4, 0xaa),
+                insn(STOU, R4, R3, R0),
+                wyde(SETL, R44, 2),
+                wyde(SETL, R2, 0),
+                insn(PUT, SR_K, 0, R2),
+                # Revisit this TB with kernel operations disabled.
+                insn(LDOU, R40, R3, R0),
+                insn(SUBUI, R44, R44, 1),
+                *set_octa(R2, RQ_PROGRAM_K | RQ_PROGRAM_N),
+                branch(BNZB, R44, 0xfff9),
+                halt(),
+            ],
+            0x80,
+            [
+                insn(GET, R42, 0, SR_Q),
+                insn(LDOU, R43, R3, R0),
+                halt(),
+            ],
+        ),
+        pc=0x88,
+        regs={R40: 0xaa, R42: RQ_PROGRAM_N, R43: 0xaa, R44: 1},
+    ),
+    MMIXTest(
+        "negative-address-fetch-after-rk-switch",
+        program_with_regions(
+            (0, [
+                wyde(SETL, R1, 0x80),
+                insn(PUT, SR_TT, 0, R1),
+                *set_octa(R2, RQ_PROGRAM_K | RQ_PROGRAM_N),
+                *set_octa(R3, 0x8000000000000200),
+                insn(GO, R4, R3, R0),
+            ]),
+            (0x80, [insn(GET, R40, 0, SR_Q), halt()]),
+            (0x200, [
+                insn(PUT, SR_K, 0, R2),
+                wyde(SETL, R5, 0xff),
+                halt(),
+            ]),
+        ),
+        pc=0x84,
+        # GO records p even though it is masked; the next fetch raises n.
+        regs={R5: 0, R40: RQ_PROGRAM_P | RQ_PROGRAM_N},
+    ),
+    MMIXTest(
         "negative-address-load-user-trap",
         program_with_handler(
             [

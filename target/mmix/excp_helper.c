@@ -9,6 +9,7 @@
 #include "mmix-helper.h"
 #include "semihosting.h"
 #include "accel/tcg/cpu-loop.h"
+#include "accel/tcg/cpu-mmu-index.h"
 #include "accel/tcg/probe.h"
 #include "exec/helper-proto.h"
 #include "exec/log.h"
@@ -683,7 +684,8 @@ void helper_mmix_store_arithmetic(CPUMMIXState *env, uint64_t address,
              * merely to fill rZ; leave the untransferred byte lanes zero.
              */
             probe_access_full_mmu(env, address & ~7ULL, 8, MMU_DATA_STORE,
-                                  0, &host, NULL);
+                                  cpu_mmu_index(env_cpu(env), false),
+                                  &host, NULL);
             if (host) {
                 octa = ldq_be_p(host);
             }

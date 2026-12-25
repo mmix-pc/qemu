@@ -502,20 +502,9 @@ static void mmix_cpu_update_translation_state(CPUMMIXState *env)
     tlb_flush(env_cpu(env));
 }
 
-static bool mmix_rk_translation_changed(uint64_t old, uint64_t val)
-{
-    /* Only rK.k affects cached translations: it gates negative addresses. */
-    return (old ^ val) & MMIX_RQ_PROGRAM_K;
-}
-
 void mmix_cpu_put_rk(CPUMMIXState *env, uint64_t val)
 {
-    uint64_t old = env->sregs[MMIX_SREG_RK];
-
     env->sregs[MMIX_SREG_RK] = val;
-    if (mmix_rk_translation_changed(old, val)) {
-        mmix_cpu_update_translation_state(env);
-    }
     mmix_cpu_update_interrupt(env);
 }
 
@@ -750,7 +739,6 @@ bool mmix_cpu_debug_write_registers(CPUMMIXState *env,
     bool stack_rebased = ro != old_ro || rs != old_rs;
     bool rq_changed;
     bool rv_changed;
-    bool translation_changed;
     bool interrupt_changed;
     unsigned int i;
 
@@ -775,9 +763,6 @@ bool mmix_cpu_debug_write_registers(CPUMMIXState *env,
 
     rq_changed = env->sregs[MMIX_SREG_RQ] != sregs[MMIX_SREG_RQ];
     rv_changed = env->sregs[MMIX_SREG_RV] != sregs[MMIX_SREG_RV];
-    translation_changed = rv_changed ||
-        mmix_rk_translation_changed(env->sregs[MMIX_SREG_RK],
-                                    sregs[MMIX_SREG_RK]);
     interrupt_changed =
         env->sregs[MMIX_SREG_RK] != sregs[MMIX_SREG_RK] ||
         rq_changed;
@@ -817,7 +802,7 @@ bool mmix_cpu_debug_write_registers(CPUMMIXState *env,
     if (stack_rebased) {
         mmix_trap_restart_note_register_stack_rebase(env);
     }
-    if (translation_changed) {
+    if (rv_changed) {
         mmix_cpu_update_translation_state(env);
     }
     if (interrupt_changed) {
