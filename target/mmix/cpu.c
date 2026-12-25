@@ -41,6 +41,11 @@ enum {
     MMIX_MMU_RESTRICTED_INSN_IDX,
 };
 
+#define MMIX_MMU_DATA_MASK ((1U << MMIX_MMU_DATA_IDX) | \
+                            (1U << MMIX_MMU_RESTRICTED_DATA_IDX))
+#define MMIX_MMU_INSN_MASK ((1U << MMIX_MMU_INSN_IDX) | \
+                            (1U << MMIX_MMU_RESTRICTED_INSN_IDX))
+
 typedef enum MMIXTranslationCacheKind {
     MMIX_TRANSLATION_CACHE_INSTRUCTION,
     MMIX_TRANSLATION_CACHE_DATA,
@@ -367,8 +372,19 @@ static void mmix_translation_cache_insert(CPUMMIXState *env,
         mmix_translation_cache_find(env, kind, entry.key, page_shift);
 
     if (existing != NULL) {
+        uint64_t size = 1ULL << page_shift;
+        MMUIdxMap indices = access_type == MMU_INST_FETCH ?
+                            MMIX_MMU_INSN_MASK : MMIX_MMU_DATA_MASK;
+
+        /* RESUME can replace a mapping covering multiple QEMU pages. */
         *existing = entry;
+        tlb_flush_range_by_mmuidx(env_cpu(env), address & -size, size,
+                                  indices, TARGET_LONG_BITS);
     } else {
+        /*
+         * A miss cannot have a live softmmu mapping. Changes to rV and
+         * removal of architectural entries also flush the software TLB.
+         */
         g_array_append_val(cache, entry);
     }
 }
@@ -410,8 +426,7 @@ void mmix_cpu_flush_replay_code_tlb(CPUMMIXState *env)
 {
     if (env->insn_replay.active) {
         tlb_flush_page_by_mmuidx(env_cpu(env), env->insn_replay.insn_pc,
-                                 (1U << MMIX_MMU_INSN_IDX) |
-                                 (1U << MMIX_MMU_RESTRICTED_INSN_IDX));
+                                 MMIX_MMU_INSN_MASK);
     }
 }
 
@@ -485,7 +500,6 @@ bool mmix_cpu_install_translation(CPUMMIXState *env, vaddr address,
 
     mmix_translation_cache_insert(env, access_type, address, page_shift,
                                   address_space_number, pte);
-    tlb_flush(env_cpu(env));
     return true;
 }
 

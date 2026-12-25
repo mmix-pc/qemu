@@ -435,6 +435,48 @@ def forced_instruction_translation_program(target_address, target_regions,
     )
 
 
+def forced_large_page_replacement_test():
+    # Cache the upper 8 KiB of a 16 KiB page, then replace it via its base.
+    load = int.from_bytes(insn(LDOU, R12, R10, R0), "big")
+    return MMIXTest(
+        "software-translation-replace-large-data-page",
+        forced_data_translation_program(
+            [
+                *set_octa(R21, (VM_RV_SOFTWARE & ~(0xff << 40)) | (14 << 40)),
+                insn(PUT, SR_V, 0, R21),
+                *set_octa(R22, 0x8000000000000380),
+                insn(PUT, SR_TT, 0, R22),
+                wyde(SETL, R10, 0x6000),
+                insn(LDOU, R11, R10, R0),
+                *set_octa(R20, 0x8000000000000300),
+                insn(PUT, SR_WW, 0, R20),
+                *set_octa(R20, (3 << 56) | load),
+                insn(PUT, SR_XX, 0, R20),
+                wyde(SETL, R20, 0x4000),
+                insn(PUT, SR_YY, 0, R20),
+                wyde(SETL, R20, 0x8000 | 4),
+                insn(PUT, SR_ZZ, 0, R20),
+                *set_octa(R255, RQ_PROGRAM_W),
+                insn(RESUME, 0, 0, 1),
+            ],
+            [
+                wyde(SETL, R50, 0x4000 | 7),
+                insn(PUT, SR_ZZ, 0, R50),
+                insn(RESUME, 0, 0, 1),
+            ],
+            0,
+            extra_regions=(
+                (0x300, [insn(STOU, R11, R10, R0), halt()]),
+                (0x380, [insn(GET, R40, 0, SR_Q), halt()]),
+                (0x6000, [(0x11).to_bytes(8, "big")]),
+                (0xa000, [(0x22).to_bytes(8, "big")]),
+            ),
+        ),
+        pc=0x8000000000000384,
+        regs={R11: 0x11, R12: 0x22, R40: RQ_PROGRAM_P | RQ_PROGRAM_W},
+    )
+
+
 def forced_translation_saved_context_program():
     second_asn = 1
     second_virtual = 0x4000
@@ -4900,6 +4942,33 @@ ISA_TESTS = [
                  int.from_bytes(insn(STOU, R12, R10, R0), "big"),
             R72: 0x8000000000000160,
         },
+    ),
+    forced_large_page_replacement_test(),
+    MMIXTest(
+        "software-translation-replace-instruction-page",
+        forced_instruction_translation_program(
+            FORCED_TRANSLATION_VIRTUAL,
+            (
+                (0x300, [
+                    wyde(SETL, R50, 0x6000 | 1),
+                    insn(PUT, SR_ZZ, 0, R50),
+                    insn(RESUME, 0, 0, 1),
+                ]),
+                (0x4000, [
+                    insn(ADDI, R12, R12, 1),
+                    *set_octa(R13, 0x8000000000000300),
+                    insn(GO, R14, R13, R0),
+                ]),
+                (0x6000, [wyde(SETL, R15, 0x55), halt()]),
+            ),
+            [
+                wyde(SETL, R50, 0x4000 | 1),
+                insn(PUT, SR_ZZ, 0, R50),
+                insn(RESUME, 0, 0, 1),
+            ],
+        ),
+        pc=FORCED_TRANSLATION_VIRTUAL + 4,
+        regs={R12: 1, R15: 0x55},
     ),
     MMIXTest(
         "software-translation-instruction-fetch-resume",
